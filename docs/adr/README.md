@@ -1,0 +1,18 @@
+# Architecture decision records
+
+One file per decision: the context, what was decided and what follows. A record is not rewritten when the decision
+changes; a new record supersedes it and the old one's status points to the new one. Copy
+[0000-template.md](0000-template.md) to start a new one.
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-stack.md) | Python backend with a React interface shipped in the wheel | Accepted |
+| [0002](0002-archivero-dependency.md) | archivero is a dependency; its database is read-only to memento | Accepted |
+| [0003](0003-library-by-date-tags-as-metadata.md) | Library organized by date only; groupings as metadata tags | Accepted |
+| [0004](0004-synology-photos-primary-target.md) | Synology Photos is the primary export target | Accepted |
+| [0005](0005-raw-with-jpeg.md) | RAW files are exported together with a JPEG | Accepted |
+| [0006](0006-location-plugins.md) | Places from image content through optional plugins | Accepted |
+| [0007](0007-never-modify-backups.md) | memento never modifies the backups | Accepted |
+
+Decisions about the media index and non-personal images live in
+[archivero's ADRs](https://github.com/isaacagudo/archivero/tree/main/docs/adr).
