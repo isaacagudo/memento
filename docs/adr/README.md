@@ -13,6 +13,8 @@ changes; a new record supersedes it and the old one's status points to the new o
 | [0005](0005-raw-with-jpeg.md) | RAW files are exported together with a JPEG | Accepted |
 | [0006](0006-location-plugins.md) | Places from image content through optional plugins | Accepted |
 | [0007](0007-never-modify-backups.md) | memento never modifies the backups | Accepted |
+| [0008](0008-timeline-date-before-date-fixes.md) | Timeline date before any date fix: content date, else file-name date | Accepted |
+| [0009](0009-catalog-cache-and-local-server.md) | A catalog cache in memento.db, served by a local token-protected server | Accepted |
 
 Decisions about the media index and non-personal images live in
 [archivero's ADRs](https://github.com/isaacagudo/archivero/tree/main/docs/adr).

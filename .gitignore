@@ -13,3 +13,6 @@ memento/static/
 *.db-journal
 *.db.media/
 .DS_Store
+*.db-wal
+*.db-shm
+*.db.cache/

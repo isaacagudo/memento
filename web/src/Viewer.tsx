@@ -1,0 +1,179 @@
+// The viewer: a large preview (or the video), every copy with its path and source machine, the normalized
+// metadata from archivero and, when ExifTool is installed, the raw tags.
+
+import { useEffect, useState } from "react";
+import { api, AssetDetail, Filters, originalUrl, previewUrl, RawTags, thumbUrl } from "./api";
+import { bytes, DATE_SOURCES, dateLabel, duration, timestamp } from "./format";
+
+interface Props {
+  hash: string;
+  filters: Filters;
+  onClose: () => void;
+  onGo: (hash: string) => void;
+}
+
+export function Viewer({ hash, filters, onClose, onGo }: Props) {
+  const [a, setA] = useState<AssetDetail | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    setError("");
+    api.asset(hash, filters).then(
+      (d) => live && setA(d),
+      (e) => live && setError(String(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [hash, filters]);
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+      else if (e.key === "ArrowLeft" && a?.prev) onGo(a.prev);
+      else if (e.key === "ArrowRight" && a?.next) onGo(a.next);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [a, onClose, onGo]);
+
+  const m = a && a.media.hash === hash ? a.media : null;
+  return (
+    <div className="viewer" role="dialog" aria-modal="true" aria-label="Viewer">
+      <div className="stage">
+        {m?.kind === "video" ? (
+          <video key={hash} src={originalUrl(hash)} poster={thumbUrl(hash)} controls autoPlay={false} />
+        ) : (
+          <img key={hash} src={previewUrl(hash)} alt="" />
+        )}
+        <button className="nav prev" disabled={!a?.prev} onClick={() => a?.prev && onGo(a.prev)} aria-label="Previous">
+          ‹
+        </button>
+        <button className="nav next" disabled={!a?.next} onClick={() => a?.next && onGo(a.next)} aria-label="Next">
+          ›
+        </button>
+        <button className="close" onClick={onClose} aria-label="Close">
+          ✕
+        </button>
+      </div>
+      <aside className="panel">
+        {error && <p className="error">{error}</p>}
+        {a && m && <Details a={a} />}
+      </aside>
+    </div>
+  );
+}
+
+function Details({ a }: { a: AssetDetail }) {
+  const m = a.media;
+  const flags: string[] = [];
+  if (m.nonpersonal) flags.push(`Not personal (${String(m.nonpersonal_why ?? "").replace(/,/g, ", ")})`);
+  if (m.status !== "ok") flags.push(`Not fully read: ${m.status}${m.missing ? ` (missing ${m.missing})` : ""}${m.error ? `: ${m.error}` : ""}`);
+  if (a.suspicious) flags.push("Suspicious date in the content");
+
+  const rows: [string, string][] = [];
+  const add = (k: string, v: unknown) => {
+    if (v !== null && v !== undefined && v !== "") rows.push([k, String(v)]);
+  };
+  add("Kind", m.kind);
+  add("Format", m.format);
+  add("Size", m.width && m.height ? `${m.width} × ${m.height} px, ${bytes(m.size as number)}` : bytes(m.size as number));
+  if (m.duration) add("Duration", duration(m.duration as number));
+  add("Codecs", [m.video_codec, m.audio_codec].filter(Boolean).join(" / "));
+  add("Camera", a.camera);
+  add("Serial", m.serial);
+  add("Lens", m.lens);
+  add("Software", m.software);
+  if (m.date_taken) add("Date in the file", `${m.date_taken}${m.date_offset ? ` ${m.date_offset}` : ""} (${DATE_SOURCES[m.date_source as string] ?? m.date_source})`);
+  if (a.has_gps) add("GPS", `${(m.gps_lat as number).toFixed(5)}, ${(m.gps_lon as number).toFixed(5)}${m.gps_alt != null ? `, ${Math.round(m.gps_alt as number)} m` : ""}`);
+  add("Orientation", m.orientation && m.orientation !== 1 ? m.orientation : null);
+  add("dHash", m.dhash);
+  add("Content hash", m.hash);
+
+  return (
+    <>
+      <h2 className="vdate">{dateLabel(a.date, a.date_source)}</h2>
+      <p className="muted small">
+        {a.date ? `Placed by ${DATE_SOURCES[a.date_source ?? ""] ?? a.date_source}` : "No date in the content or in any file name"}
+      </p>
+      {flags.map((f) => (
+        <p key={f} className="flag">
+          {f}
+        </p>
+      ))}
+      <h3>
+        {a.instances.length === 1 ? "1 copy" : `${a.instances.length} copies`}
+      </h3>
+      <ul className="instances">
+        {a.instances.map((i) => (
+          <li key={i.path} className={i.online ? "" : "offline"}>
+            <code className="path">{i.path}</code>
+            <div className="small muted">
+              {i.origin === "member" ? "inside an archive · " : ""}
+              {bytes(i.size)}
+              {i.mtime ? ` · modified ${timestamp(i.mtime)}` : ""}
+              {i.filename_date ? ` · name says ${i.filename_date.slice(0, 10)}` : ""}
+              {i.online ? "" : " · not reachable now"}
+            </div>
+            {i.source && (
+              <div className="small source" title={i.source.root}>
+                {i.source.label}
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+      <h3>Metadata</h3>
+      <dl className="meta">
+        {rows.map(([k, v]) => (
+          <div key={k}>
+            <dt>{k}</dt>
+            <dd>{v}</dd>
+          </div>
+        ))}
+      </dl>
+      <RawTagsPanel hash={m.hash as string} />
+    </>
+  );
+}
+
+function RawTagsPanel({ hash }: { hash: string }) {
+  const [open, setOpen] = useState(false);
+  const [tags, setTags] = useState<RawTags | null>(null);
+  useEffect(() => {
+    setTags(null);
+  }, [hash]);
+  useEffect(() => {
+    if (!open || tags) return;
+    let live = true;
+    api.tags(hash).then(
+      (t) => live && setTags(t),
+      (e) => live && setTags({ available: false, reason: String(e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [open, tags, hash]);
+
+  return (
+    <details className="rawtags" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>Raw tags (ExifTool)</summary>
+      {!tags && open && <p className="muted small">Reading…</p>}
+      {tags && !tags.available && <p className="muted small">{tags.reason}</p>}
+      {tags?.groups &&
+        Object.entries(tags.groups).map(([g, kv]) => (
+          <div key={g}>
+            <h4>{g}</h4>
+            <dl className="meta tags">
+              {Object.entries(kv).map(([k, v]) => (
+                <div key={k}>
+                  <dt>{k}</dt>
+                  <dd>{typeof v === "object" ? JSON.stringify(v) : String(v)}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        ))}
+    </details>
+  );
+}

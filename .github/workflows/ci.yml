@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: ExifTool (raw tags in the viewer)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libimage-exiftool-perl
+      - run: pip install -e ".[dev,exiftool]"
+      - run: python -m pytest -q
+
+  interface:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web run build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Wheel ships the interface
+        run: |
+          pip install build
+          python -m build --wheel
+          python -c "import sys, zipfile, glob; names = zipfile.ZipFile(glob.glob('dist/*.whl')[0]).namelist(); sys.exit(0 if 'memento/static/index.html' in names else 'interface missing from the wheel')"

@@ -17,5 +17,32 @@ The timeline is the home screen; every other view opens from a selection on it. 
 | Events | Proposed groupings by time, place and source, to name them and fix them as a unit |
 | Export | Chooses the target folder and layout, shows a dry run, writes, and logs the result |
 
+## What M1 ships
+
+The first version only reads ([ADR 0008](../adr/0008-timeline-date-before-date-fixes.md),
+[ADR 0009](../adr/0009-catalog-cache-and-local-server.md)).
+
+- **Timeline.** Months, then days, then square thumbnails from archivero's cache. Only the visible rows exist in
+  the page (TanStack Virtual) and assets are fetched one month at a time, so 100,000+ pictures scroll smoothly.
+  Assets without a date come last under "No date", ordered by folder. Small badges mark videos (with their
+  length), RAW files, dates taken from a file name, and non-personal pictures when they are shown.
+- **Density strip.** One row per year down the right side, one bar per month whose length grows with the number of
+  assets; months with suspicious dates are red. Clicking a year or a month jumps to it.
+- **Filters.** Kind (photos, RAW, videos), camera, source machine, "No date", "No GPS", and "Show non-personal"
+  (archivero's flag, [ADR 0006](https://github.com/isaacagudo/archivero/blob/main/docs/adr/0006-non-personal-images.md));
+  non-personal pictures are hidden by default. Every count follows the filters.
+- **Problems inbox (counts).** No date, date from the file name only, suspicious date (1 January at midnight or an
+  impossible value), no location, not fully read by archivero. Clicking a queue filters the timeline to it; fixing
+  comes with M3.
+- **Sources.** The machines and profiles archivero recognized (for example "Windows system drive (probably Windows
+  XP), probably a Dell laptop"), with how many assets have a copy there.
+- **Viewer.** A 1,600 px preview (rendered on first view, from a copy on disk or from inside an archive, and
+  cached), or the video with seeking. The side panel shows the timeline date and what placed it, every copy with
+  its path, size, modification date, the date in its name, its source machine and whether it is reachable now,
+  archivero's normalized metadata, and the raw tags read by ExifTool when it is installed. Arrow keys move along
+  the timeline with the same filters; Esc closes. The open asset is in the URL (`#asset=<hash>`).
+
+Not in M1: selections, batches and every view that changes something.
+
 Selections work everywhere: click, shift-click a range, or lasso a day or an event on the timeline. Every action on a
 selection becomes one batch that can be undone from a history panel.
