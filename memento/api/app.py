@@ -1,0 +1,206 @@
+"""The local HTTP API and the interface (FastAPI).
+
+The server listens on 127.0.0.1 only. Every request needs the session token: the URL that ``memento serve``
+opens carries it once (``/?token=…``), and the server turns it into an HttpOnly cookie.
+"""
+
+import mimetypes
+import os
+import re
+import secrets
+import threading
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .. import __version__
+from .. import db as mdb
+from ..engines import catalog, preview, tags
+
+STATIC = Path(__file__).resolve().parent.parent / "static"
+HASH_RE = re.compile(r"^[0-9a-f]{16,128}$")
+COOKIE = "memento_token"
+PUBLIC_PATHS = ("/favicon.svg",)
+
+NOT_BUILT = """<!doctype html><meta charset="utf-8"><title>memento</title>
+<body style="font-family:system-ui;max-width:40em;margin:3em auto;line-height:1.5">
+<h1>memento</h1><p>The API is running, but the interface has not been built.</p>
+<p>From a source checkout: <code>npm --prefix web ci && npm --prefix web run build</code>, then restart
+<code>memento serve</code>. The API is documented at <a href="/docs">/docs</a>.</p></body>"""
+
+
+class Store:
+    """One SQLite connection per worker thread (memento.db + the inventory attached read-only)."""
+
+    def __init__(self, db_path):
+        self.db_path = os.path.abspath(db_path)
+        self._local = threading.local()
+
+    def con(self):
+        c = getattr(self._local, "con", None)
+        if c is None:
+            c = self._local.con = mdb.connect(self.db_path)
+        return c
+
+
+def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost")):
+    token = token or secrets.token_urlsafe(18)
+    store = Store(db_path)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        tags.close()
+
+    app = FastAPI(title="memento", version=__version__, docs_url="/docs", redoc_url=None, lifespan=lifespan)
+    app.state.token = token
+    app.state.db_path = store.db_path
+
+    @app.middleware("http")
+    async def require_token(request: Request, call_next):
+        path = request.url.path
+        given = request.query_params.get("token")
+        if given is not None and secrets.compare_digest(given, token):
+            if request.method == "GET" and not path.startswith("/api/"):
+                resp = RedirectResponse(path or "/", status_code=303)
+                resp.set_cookie(COOKIE, token, httponly=True, samesite="strict")
+                return resp
+            return await call_next(request)
+        cookie = request.cookies.get(COOKIE, "")
+        if (cookie and secrets.compare_digest(cookie, token)) or path in PUBLIC_PATHS:
+            return await call_next(request)
+        if path.startswith("/api/"):
+            return JSONResponse({"detail": "missing or wrong session token"}, status_code=401)
+        return HTMLResponse("<p>Open memento from the link printed by <code>memento serve</code>.</p>",
+                            status_code=401)
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(hosts))
+
+    def filters(kind, camera, source, only, nonpersonal):
+        try:
+            f = catalog.Filters(kind=kind, camera=camera, source=source, only=only, nonpersonal=nonpersonal)
+            f.where()
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        return f
+
+    def check_hash(h):
+        if not HASH_RE.match(h):
+            raise HTTPException(400, "not a content hash")
+
+    @app.get("/api/summary")
+    def summary(nonpersonal: bool = False):
+        """Totals, problems inbox counts and the values the filters offer."""
+        out = catalog.summary(store.con(), catalog.Filters(nonpersonal=nonpersonal))
+        out["version"] = __version__
+        out["exiftool"] = tags.status()
+        return out
+
+    @app.get("/api/days")
+    def days(kind: Optional[str] = None, camera: Optional[str] = None, source: Optional[int] = None,
+             only: Optional[str] = None, nonpersonal: bool = False):
+        """Assets per day ([day, count, suspicious]) and the number without a date."""
+        return catalog.days(store.con(), filters(kind, camera, source, only, nonpersonal))
+
+    @app.get("/api/assets")
+    def assets(day_from: Optional[str] = Query(None, alias="from"), day_to: Optional[str] = Query(None, alias="to"),
+               undated: bool = False, offset: int = 0, limit: int = Query(500, le=5000),
+               kind: Optional[str] = None, camera: Optional[str] = None, source: Optional[int] = None,
+               only: Optional[str] = None, nonpersonal: bool = False):
+        """The assets of a date range (days 'YYYY-MM-DD', inclusive), or a page of the undated ones."""
+        f = filters(kind, camera, source, only, nonpersonal)
+        if undated:
+            return {"items": catalog.assets_undated(store.con(), f, max(0, offset), limit)}
+        if not day_from or not day_to:
+            raise HTTPException(400, "give 'from' and 'to', or 'undated'")
+        return {"items": catalog.assets_between(store.con(), f, day_from, day_to)}
+
+    @app.get("/api/assets/{h}")
+    def asset(h: str, kind: Optional[str] = None, camera: Optional[str] = None, source: Optional[int] = None,
+              only: Optional[str] = None, nonpersonal: bool = False):
+        """Metadata, timeline date and every copy of one asset, with its neighbours on the timeline."""
+        check_hash(h)
+        out = catalog.asset(store.con(), h)
+        if out is None:
+            raise HTTPException(404, "unknown asset")
+        prev_h, next_h = catalog.neighbours(store.con(), filters(kind, camera, source, only, nonpersonal), h)
+        out["prev"], out["next"] = prev_h, next_h
+        for inst in out["instances"]:
+            on_disk = inst["path"] if inst["origin"] == "file" else inst["container"]
+            try:
+                inst["online"] = os.path.isfile(on_disk)
+            except OSError:
+                inst["online"] = False
+        return out
+
+    @app.get("/api/assets/{h}/thumb")
+    def thumb(h: str):
+        check_hash(h)
+        con = store.con()
+        row = con.execute("SELECT thumb FROM inv.media WHERE hash = ?", (h,)).fetchone()
+        if not row or not row[0]:
+            raise HTTPException(404, "no thumbnail")
+        root = Path(mdb.thumbs_dir(mdb.get_meta(con, "inventory"))).resolve()
+        p = (root / row[0]).resolve()
+        if root not in p.parents or not p.is_file():
+            raise HTTPException(404, "no thumbnail")
+        return FileResponse(str(p), media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/assets/{h}/preview")
+    def large_preview(h: str):
+        """1,600 px WebP, rendered from a copy on first view and cached; videos get their thumbnail."""
+        check_hash(h)
+        con = store.con()
+        row = con.execute("SELECT kind, orientation FROM inv.media WHERE hash = ?", (h,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "unknown asset")
+        if row[0] == "video":
+            return thumb(h)
+        try:
+            p = preview.get_preview(con, store.db_path, h, row[0], row[1])
+        except Exception:
+            p = None
+        if p is None:
+            return thumb(h)
+        return FileResponse(p, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.get("/api/assets/{h}/original")
+    def original(h: str):
+        """The original file of a copy on disk (videos play from here, with range requests)."""
+        check_hash(h)
+        for origin, path, _, _ in catalog.readable_instances(store.con(), h):
+            if origin == "file":
+                media_type = mimetypes.guess_type(path)[0] or "application/octet-stream"
+                return FileResponse(path, media_type=media_type, content_disposition_type="inline",
+                                    filename=os.path.basename(path))
+        raise HTTPException(404, "no copy on disk is reachable now")
+
+    @app.get("/api/assets/{h}/tags")
+    def raw_tags(h: str):
+        """Raw tags read by ExifTool from a copy on disk."""
+        check_hash(h)
+        reason = tags.status()
+        if reason:
+            return {"available": False, "reason": reason}
+        for origin, path, _, _ in catalog.readable_instances(store.con(), h):
+            if origin == "file":
+                try:
+                    return {"available": True, "path": path, "groups": tags.read_tags(h, path)}
+                except Exception as err:
+                    return {"available": False, "reason": "ExifTool could not read it: %s" % err}
+        return {"available": False, "reason": "no copy on disk is reachable now (copies inside archives are "
+                                              "not read for raw tags)"}
+
+    if (STATIC / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=str(STATIC), html=True), name="static")
+    else:
+        @app.get("/", include_in_schema=False)
+        def not_built():
+            return HTMLResponse(NOT_BUILT)
+
+    return app

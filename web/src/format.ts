@@ -1,0 +1,78 @@
+// Display helpers. Dates from the API are local wall-clock strings 'YYYY-MM-DD HH:MM:SS': they are
+// formatted as they are, never converted through a time zone.
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+  "October", "November", "December"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+export const monthName = (m: number) => MONTHS[m - 1];
+
+export function monthLabel(month: string): string {
+  const [y, m] = month.split("-").map(Number);
+  return `${MONTHS[m - 1]} ${y}`;
+}
+
+export function dayLabel(day: string): string {
+  const [y, m, d] = day.split("-").map(Number);
+  const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return `${WEEKDAYS[wd]} ${d} ${MONTHS[m - 1].slice(0, 3)}`;
+}
+
+export function dateLabel(date: string | null, source: string | null): string {
+  if (!date) return "No date";
+  const [day, time] = date.split(" ");
+  const [y, m, d] = day.split("-").map(Number);
+  const base = `${d} ${MONTHS[m - 1]} ${y}`;
+  // A date from a file name has no time of day.
+  return source === "filename" || !time ? base : `${base}, ${time}`;
+}
+
+export const DATE_SOURCES: Record<string, string> = {
+  exif_original: "EXIF DateTimeOriginal",
+  exif_digitized: "EXIF DateTimeDigitized",
+  exif_datetime: "EXIF DateTime",
+  quicktime: "QuickTime creation date (local)",
+  video_utc: "video creation time (UTC)",
+  filename: "file name",
+  exif: "EXIF",
+  video_metadata: "video metadata",
+  mtime: "file modification date",
+};
+
+export function bytes(n: number | null | undefined): string {
+  if (n == null) return "";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let v = n;
+  while (v >= 1000 && i < u.length - 1) {
+    v /= 1000;
+    i++;
+  }
+  return `${v.toFixed(v < 10 && i ? 1 : 0)} ${u[i]}`;
+}
+
+export function duration(s: number | null | undefined): string {
+  if (s == null) return "";
+  const t = Math.round(s);
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const sec = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
+}
+
+export function timestamp(ts: number | null | undefined): string {
+  if (ts == null) return "";
+  const d = new Date(ts * 1000);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+export const count = (n: number) => n.toLocaleString("en-US");
+
+export const QUEUE_LABELS: Record<string, [string, string]> = {
+  no_date: ["No date", "No date in the content or in any file name"],
+  filename_date: ["Date from file name only", "No date inside the file; placed by a date in a file name"],
+  suspicious_date: ["Suspicious date", "A placeholder (1 January, midnight) or an impossible date"],
+  no_location: ["No location", "No GPS in the photo or video"],
+  unreadable: ["Not fully read", "archivero could not read it completely (error, or a missing decoder)"],
+};

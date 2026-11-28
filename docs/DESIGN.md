@@ -58,13 +58,16 @@ every decision is attached to the asset.
 | Duplicate group | Assets that are the same picture (identical, or resized/recompressed) with the chosen best version | memento `dup_groups` |
 | Place | A named location (bookmark), reusable for geotagging | memento `places` |
 | Export | A run that wrote the clean library, with what went where | memento `exports` |
+| Catalog cache | Per asset: timeline date, camera, flags and source machines, rebuilt from the inventory | memento `cat_*` ([ADR 0009](adr/0009-catalog-cache-and-local-server.md)) |
 
 memento keeps its tables in `memento.db` and attaches archivero's database read-only (SQLite `ATTACH ... mode=ro`).
 archivero's versioned schema is a public contract: memento checks `meta.schema_version` on start and refuses an
 unknown major version. ([ADR 0002](adr/0002-archivero-dependency.md))
 
 The **effective value** of a field is the latest accepted edit, else the best candidate, else the value read from the
-file. The timeline, the map and the export all use effective values.
+file. The timeline, the map and the export all use effective values. Until date candidates exist (M3), the timeline
+places an asset by the date in its content, else by a date in a copy's file name, else under "No date"
+([ADR 0008](adr/0008-timeline-date-before-date-fixes.md)).
 
 ## Architecture
 
@@ -86,15 +89,22 @@ interface shipped inside the wheel, so users install with one `pip install memen
 **Commands**
 
 ```
-memento init --from inventory.db      # link memento.db to an existing archivero inventory
-memento init --folder ~/Pictures      # no inventory yet: runs archivero's media scan first
-memento serve                         # start the local server and open the browser
+memento init --from inventory.db      # link memento.db to an existing archivero inventory (M1)
+memento init --folder ~/Pictures      # no inventory yet: runs archivero's media scan first (M1)
+memento serve                         # start the local server and open the browser (M1)
 memento export --to /volume1/homes/isaac/Photos [--dry-run]
 memento undo <batch>                  # also available in the UI
 ```
 
-**Repository layout:** `memento/` (Python package: `api/`, `engines/`, `plugins/`, `db.py`, `cli.py`), `web/`
-(React app; its build is copied into `memento/static/`), `tests/`, `docs/`.
+**Local API** (M1, all `GET`, documented at `/docs` while the server runs): `/api/summary` (totals, inbox counts,
+cameras, sources), `/api/days` (assets per day), `/api/assets?from=&to=` or `?undated=true` (one page of the
+timeline), `/api/assets/<hash>` (viewer data and neighbours), and `/thumb`, `/preview`, `/original`, `/tags` under
+it. Every list takes the same filters: `kind`, `camera`, `source`, `only` (an inbox queue) and `nonpersonal`.
+
+**Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
+previews and raw tags, `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
+`memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
+tree), `scripts/` (`demo_library.py`, a demo collection), `docs/`.
 
 ## Features
 
@@ -124,9 +134,9 @@ The first useful version only reads: browsing the whole collection by date, with
 before any fix is possible.
 
 1. **M0 — archivero media index** (in archivero): `archivero media`, the `media` table, thumbnail cache,
-   perceptual hashes, non-personal flags. Resumable, tested on the demo tree.
+   perceptual hashes, non-personal flags. Resumable, tested on the demo tree. Done (archivero schema 2).
 2. **M1 — Read-only timeline:** `memento init`, `memento serve`, timeline, viewer with instances and metadata,
-   problems inbox (counts only).
+   problems inbox (counts only). Done: see [features/interface.md](features/interface.md#what-m1-ships).
 3. **M2 — Duplicates:** near-duplicate groups, best-version choice, comparison view.
 4. **M3 — Dates and export:** date candidates, date fixer with preview and undo, camera offsets, export by date with
    tags, ExifTool writing and verification. First end-to-end release, checked against a real Synology Photos library.
