@@ -104,7 +104,7 @@ it. Every list takes the same filters: `kind`, `camera`, `source`, `only` (an in
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
 previews and raw tags, `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
 `memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
-tree), `docs/`.
+tree), `scripts/` (`demo_library.py`, a demo collection), `docs/`.
 
 ## Features
 

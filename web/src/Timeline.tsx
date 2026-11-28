@@ -129,7 +129,9 @@ export function Timeline({ days, filters, onOpen, focus }: Props) {
   useEffect(() => virt.scrollToOffset(0), [filters, virt]);
 
   const visible = virt.getVirtualItems();
-  const firstVisible = visible.find((v) => rows[v.index]?.t === "cells") ?? visible[0];
+  // The first row actually on screen (the virtualizer also renders a few rows above it).
+  const top = (virt.scrollOffset ?? 0) + MONTH_H;
+  const firstVisible = visible.find((v) => v.end > top && rows[v.index]?.t === "cells") ?? visible[0];
   const current = firstVisible
     ? (() => {
         const r = rows[firstVisible.index];

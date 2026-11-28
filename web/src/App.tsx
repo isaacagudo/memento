@@ -47,7 +47,10 @@ export function App() {
   return (
     <div className="app">
       <header className="top">
-        <h1>memento</h1>
+        <h1>
+          <img src="/favicon.svg" alt="" width={22} height={22} />
+          memento
+        </h1>
         <span className="muted">
           {days ? `${count(shown)} of ${count(summary?.total ?? shown)}` : "Loading…"}
         </span>

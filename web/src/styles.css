@@ -47,7 +47,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
   padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel);
 }
-.top h1 { font-size: 18px; margin: 0; letter-spacing: 0.02em; }
+.top h1 { font-size: 18px; margin: 0; letter-spacing: 0.02em; display: flex; align-items: center; gap: 8px; }
 .filters { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-left: auto; }
 .filters label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 .filters select {

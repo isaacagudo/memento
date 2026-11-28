@@ -1,71 +1,138 @@
-# memento
+<p align="center">
+  <img src="docs/img/banner.svg" alt="memento" width="820">
+</p>
 
-**Rebuild the story of a photo and video collection scattered across old backups.**
+<p align="center">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/python-3.10%2B-3d6b8c">
+  <img alt="Built on archivero" src="https://img.shields.io/badge/built%20on-archivero-4a78c2">
+  <img alt="Read-only" src="https://img.shields.io/badge/backups-read--only-1f2937">
+  <img alt="Local and private" src="https://img.shields.io/badge/runs-locally-3fa37a">
+  <img alt="Status: alpha" src="https://img.shields.io/badge/status-alpha-e8a33d">
+  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-6b7280">
+</p>
 
-memento puts every picture on one timeline, shows where each copy lives, fixes wrong or missing dates in batches,
-adds locations, and exports one clean, deduplicated library ready for Synology Photos, Immich or digiKam.
-It works on top of [archivero](https://github.com/isaacagudo/archivero)'s inventory and **never modifies the backups**:
-every correction is stored as data and written only into the exported copies.
+<p align="center">
+  <b>Twenty years of photos. Six old computers. Three backup drives. One "Fotos" folder copied four times.</b><br>
+  memento puts every picture back on one timeline, shows where each copy lives, fixes wrong dates in batches,<br>
+  and exports one clean library for Synology Photos, Immich or digiKam. <b>Your backups are never touched.</b>
+</p>
 
-> The name comes from the film *Memento*, whose hero orders his past from annotated Polaroids because he cannot
-> trust his memory. memento does the same with photos whose dates cannot be trusted.
+<p align="center"><sub>The name comes from the film <i>Memento</i>, whose hero orders his past from annotated instant
+photos because he cannot trust his memory. memento does the same with photos whose dates cannot be trusted.</sub></p>
 
-## Status
+---
 
-**M1, read-only timeline.** memento shows every photo and video from an archivero inventory on one timeline, with
-a viewer that lists every copy of each picture, the machine it came from and all its metadata, and a problems inbox
-that counts what needs fixing. Nothing can be changed yet: date fixes and export come in M3
-([milestones](docs/DESIGN.md#milestones)).
+## ✨ What it does
 
-## Install
+| | | |
+|---|---|---|
+| 🗓️ **One timeline** | Every photo and video from every backup, by year, month and day, with a density strip to jump around. Virtualized, so large collections scroll smoothly | ✅ M1 |
+| 📍 **Every copy located** | Identical copies are one picture: the viewer lists every path and archive that holds it, and the **machine it came from** (*"Windows XP, probably a Dell laptop"*) | ✅ M1 |
+| 🧹 **Only your photos** | Icons, wallpapers, sample pictures and web caches that [archivero](https://github.com/isaacagudo/archivero) flagged are hidden, one click away | ✅ M1 |
+| 📥 **Problems inbox** | No date, date only in the file name, suspicious dates (cameras that were never set), no location, unreadable files | ✅ M1 (counts) |
+| 🔍 **All the metadata** | Normalized fields side by side with the raw EXIF, QuickTime and XMP tags (ExifTool) | ✅ M1 |
+| 👯 **Near duplicates** | The same picture resized or recompressed by WhatsApp, Facebook or e-mail, with the best version chosen and the best metadata merged | M2 |
+| 🕰️ **Dates fixed in batches** | From file names, folders, neighbouring photos and camera clock offsets, always previewed and undoable | M3 |
+| 📦 **A clean library** | `YYYY/MM/` by date, deduplicated, tags written with ExifTool and verified, RAW kept with a JPEG | M3 |
+| 🗺️ **Places** | GPS from photos of the same event, GPX tracks, a map, and optional plugins that read clues in the picture | M4 |
+
+## 🖼️ What it looks like
+
+<p align="center">
+  <img src="docs/img/timeline.png" alt="memento timeline: months, days and thumbnails, the problems inbox, sources and the density strip" width="820">
+</p>
+
+<p align="center">
+  <img src="docs/img/viewer.png" alt="memento viewer: large preview, every copy and its metadata" width="820">
+</p>
+
+<sub>Screenshots from the demo collection (`scripts/demo_library.py`): drawn landscapes with real EXIF dates, cameras
+and GPS, spread over a NAS, an old laptop, a backup folder and a zip.</sub>
+
+## 🚀 Quick start
 
 Not on PyPI yet. From a checkout (Python 3.10+; Node.js 20.19+ only to build the interface):
 
 ```bash
-git clone https://github.com/isaacagudo/memento && cd memento
-python -m venv .venv && . .venv/bin/activate
-pip install -e ".[all]"           # also installs archivero from GitHub
+git clone https://github.com/isaacagudo/memento.git
+cd memento
+pip install -e ".[all]"                          # also installs archivero from GitHub
 npm --prefix web ci && npm --prefix web run build
-```
 
-Optional: [ExifTool](https://exiftool.org) for the raw tags in the viewer, `pillow-heif` for HEIC previews
-(both in `[all]`), and ffmpeg for archivero's video thumbnails.
-
-## Use
-
-```bash
 # You already have an archivero inventory with its media index (archivero scan … --media):
-memento init --from /path/to/inventory.db
-
-# Or let memento ask archivero to index a folder first (the inventory goes next to memento.db):
+memento init --from /path/to/nas.db
+# …or let archivero index a folder first (the inventory goes next to memento.db):
 memento init --folder ~/Pictures
 
-memento serve                      # opens http://127.0.0.1:8765 in the browser
+memento serve                                    # opens http://127.0.0.1:8765
 ```
 
-`memento.db` is created in the current folder (`--db` to choose). memento refuses to write it inside the backups,
-opens the inventory read-only, and accepts only archivero inventories with schema version 2. When archivero indexes
-more pictures, the next `memento serve` picks them up. The server listens on 127.0.0.1 only and needs the token in
-the URL it prints.
+Want to try it without your own photos? `python scripts/demo_library.py /tmp/memento-demo` draws a small
+collection, indexes it with archivero and links memento to it; then `cd /tmp/memento-demo && memento serve`.
 
-## Develop
+Optional: [ExifTool](https://exiftool.org) for the raw tags (`[all]` brings `pyexiftool`), `pillow-heif` for HEIC,
+and ffmpeg so archivero can index videos.
 
-```bash
-pip install -e ".[dev,all]" && python -m pytest -q
-npm --prefix web run dev           # interface with hot reload, against a running `memento serve`
+## 🧭 How it works
+
+```mermaid
+flowchart LR
+    B[(Backups<br/>NAS · drives · archives)] -->|read once| A[archivero<br/>scan + media index]
+    A --> ADB[(inventory.db<br/>+ thumbnails)]
+    ADB -->|attached read-only| M[memento<br/>local server]
+    M <--> MDB[(memento.db<br/>catalog, later your fixes)]
+    M <--> UI[Browser<br/>timeline · viewer]
+    M -.->|M3| L[(Clean library<br/>YYYY/MM/)]
 ```
 
-For `npm run dev`, open the URL printed by `memento serve` once (it sets the session cookie for 127.0.0.1), then
-the Vite URL on 127.0.0.1. CI runs the tests on Python 3.10 and 3.13 and checks that the wheel ships the interface.
+- **archivero does the slow part once.** It reads every picture during its sweep of the backup: hash, metadata,
+  a 320 px thumbnail and a perceptual hash. memento only reads its results, so opening the timeline takes seconds.
+- **Assets, not files.** One picture is one asset, however many copies the backups hold; every decision is attached
+  to the asset.
+- **Evidence, not guesses.** Each date says where it came from: the photo itself, or a date in a file name
+  ([ADR 0008](docs/adr/0008-timeline-date-before-date-fixes.md)).
 
-## Documentation
+## 🛡️ Safety promise
+
+- memento **never writes to a source file** or to archivero's database: the inventory is opened read-only, and
+  `memento.db` cannot be created inside the backups.
+- Every correction (from M3) is a row in `memento.db`, grouped in batches that can be undone until export.
+- Metadata is written only into the **exported copies**, and checked by reading it back.
+- The server listens on **127.0.0.1 only**, with a random token in the URL it opens. No telemetry; cloud services
+  for places are optional plugins, off by default.
+
+## 🗺️ Roadmap
+
+| Milestone | What | |
+|---|---|---|
+| M0 | Media index inside archivero: metadata, thumbnails, perceptual hashes, non-personal flags | ✅ |
+| M1 | Read-only timeline: `memento init`, `memento serve`, viewer, problems inbox (counts) | ✅ |
+| M2 | Near duplicates, best version, comparison view | |
+| M3 | Date fixer with preview and undo, camera offsets, export with tags, checked against Synology Photos | |
+| M4 | Events, places, GPX, map, location plugins with face blurring | |
+| M5 | Desktop wrapper, Windows, translations | |
+
+Details in [`docs/DESIGN.md`](docs/DESIGN.md#milestones).
+
+## 📚 Documentation
 
 | Document | What it covers |
-| --- | --- |
-| [docs/DESIGN.md](docs/DESIGN.md) | Overview: goals, principles, data model, architecture, milestones |
+|---|---|
+| [docs/DESIGN.md](docs/DESIGN.md) | Overview: goals, principles, data model, architecture, local API, milestones |
 | [docs/features/](docs/features/) | One file per feature: dates, places, duplicates, interface, export |
 | [docs/adr/](docs/adr/) | Architecture decision records: what was decided and why |
 
-## License
+## 🤝 Contributing
+
+```bash
+pip install -e ".[dev,all]"
+python -m pytest                     # builds a real archivero inventory from a small tree
+npm --prefix web run dev             # interface with hot reload, against a running `memento serve`
+```
+
+For `npm run dev`, open the URL that `memento serve` prints once (it sets the session cookie for 127.0.0.1), then
+the Vite URL on 127.0.0.1. CI runs the tests on Python 3.10 and 3.13 and checks that the wheel ships the interface.
+
+## 📄 License
 
 [MIT](LICENSE) © 2026 Isaac Agudo
