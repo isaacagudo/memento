@@ -39,7 +39,7 @@ The link between them is a **media index keyed by content hash** that archivero 
 entry per unique picture with its metadata, a 320 px WebP thumbnail and a perceptual hash, linked to every path and
 archive member that holds the same content. archivero also flags images nobody took (icons, wallpapers, stock,
 web caches); memento hides them by default. The index is specified in archivero's
-[ADR 0004](https://github.com/isaacagudo/archivero/blob/main/docs/adr/0004-media-index.md).
+[ADR 0005](https://github.com/isaacagudo/archivero/blob/main/docs/adr/0005-media-index.md).
 
 ## Concepts and data model
 
