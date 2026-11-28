@@ -1,0 +1,140 @@
+# memento — design overview
+
+This is the short overview. Each feature has its own file in [features/](features/), and each decision its own
+record in [adr/](adr/). Read only what the task at hand needs.
+
+## Goals
+
+- See every photo and video on one timeline, by date, with a preview and all its metadata.
+- Know where each picture lives: every path and archive that holds the same content.
+- Find duplicates: identical files, and resized or recompressed copies of the same picture.
+- Fix dates in batches, from evidence (file names, folders, neighbouring photos, camera clock offsets),
+  always previewed and undoable.
+- Add locations to photos and videos that have none.
+- Export a clean, deduplicated library with corrected metadata, ready for Synology Photos, Immich or digiKam.
+
+**Non-goals**
+
+- Not a photo editor: no crops, filters or retouching.
+- Not a long-term photo manager: once the library is clean, Synology Photos, Immich or digiKam take over.
+- No accounts and no face recognition in the first versions. Cloud services are optional plugins, off by default.
+
+## Principles
+
+1. **Originals untouched.** memento opens archivero's database read-only and never writes to a source file.
+   A date or location fix is a row in memento's own database until export. ([ADR 0007](adr/0007-never-modify-backups.md))
+2. **Evidence, not guesses.** Every proposed value (a date, a place) keeps its candidates, their source and a
+   confidence, so the user sees why memento suggests it.
+3. **Preview before applying.** Every batch change shows before → after on the affected photos, with the timeline
+   moving accordingly, before it is accepted.
+4. **Everything undoable.** Accepted changes are grouped in batches; any batch can be undone until export, and the
+   export itself can be redone from the same decisions.
+5. **Local and private.** Runs on the user's machine. The only network calls are optional: map tiles, place names
+   and the location plugins, each of which can be turned off.
+
+## archivero and the media index
+
+archivero does the slow, read-only work once, during its sweep of the backup; memento only reads its results.
+The link between them is a **media index keyed by content hash** that archivero builds (`archivero media`): one
+entry per unique picture with its metadata, a 320 px WebP thumbnail and a perceptual hash, linked to every path and
+archive member that holds the same content. archivero also flags images nobody took (icons, wallpapers, stock,
+web caches); memento hides them by default. The index is specified in archivero's
+[ADR 0004](https://github.com/isaacagudo/archivero/blob/main/docs/adr/0004-media-index.md).
+
+## Concepts and data model
+
+memento works on **assets** (unique pictures), not on files: one asset can have many copies across backups, and
+every decision is attached to the asset.
+
+| Concept | What it is | Where it lives |
+| --- | --- | --- |
+| Asset | One unique picture or video, identified by its content hash | archivero `media` |
+| Instance | One copy of an asset: a path on disk, or a member of an archive or disk image, with its source machine | archivero `files`, `members` |
+| Candidate | A possible value for a field (date, time zone, place), with its origin and confidence | memento `candidates` |
+| Edit | An accepted change to a field: old value, new value, origin, batch | memento `edits` |
+| Batch | A group of edits accepted together; the unit of undo | memento `batches` |
+| Event | Assets close in time and place, from the same source or camera | memento `events` |
+| Scene | A part of an event with no long time gap and similar pictures; the unit for location services | memento `scenes` |
+| Duplicate group | Assets that are the same picture (identical, or resized/recompressed) with the chosen best version | memento `dup_groups` |
+| Place | A named location (bookmark), reusable for geotagging | memento `places` |
+| Export | A run that wrote the clean library, with what went where | memento `exports` |
+
+memento keeps its tables in `memento.db` and attaches archivero's database read-only (SQLite `ATTACH ... mode=ro`).
+archivero's versioned schema is a public contract: memento checks `meta.schema_version` on start and refuses an
+unknown major version. ([ADR 0002](adr/0002-archivero-dependency.md))
+
+The **effective value** of a field is the latest accepted edit, else the best candidate, else the value read from the
+file. The timeline, the map and the export all use effective values.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    B[(Backups<br/>NAS, disks, archives)] -->|read once| A[archivero<br/>scan + media index]
+    A --> ADB[(inventory.db<br/>+ thumbnails)]
+    ADB -->|ATTACH read-only| M[memento<br/>FastAPI + engines]
+    M <--> MDB[(memento.db<br/>candidates, edits, batches)]
+    M <--> UI[Browser UI<br/>React + TypeScript]
+    M -.->|optional plugins| S[Location services]
+    M -->|export: copy + ExifTool| L[(Clean library<br/>YYYY/MM/)]
+```
+
+The only writes go to `memento.db` and to the new library. The stack is recorded in
+[ADR 0001](adr/0001-stack.md): FastAPI, ExifTool, Pillow + pillow-heif, ffmpeg, SQLite, and a React + TypeScript
+interface shipped inside the wheel, so users install with one `pip install memento-photos`.
+
+**Commands**
+
+```
+memento init --from inventory.db      # link memento.db to an existing archivero inventory
+memento init --folder ~/Pictures      # no inventory yet: runs archivero's media scan first
+memento serve                         # start the local server and open the browser
+memento export --to /volume1/homes/isaac/Photos [--dry-run]
+memento undo <batch>                  # also available in the UI
+```
+
+**Repository layout:** `memento/` (Python package: `api/`, `engines/`, `plugins/`, `db.py`, `cli.py`), `web/`
+(React app; its build is copied into `memento/static/`), `tests/`, `docs/`.
+
+## Features
+
+| Feature | File |
+| --- | --- |
+| Date reconstruction: candidates, suspicious dates, camera clock offsets, time zones | [features/dates.md](features/dates.md) |
+| Places: GPS, event siblings, GPX, clues in the picture through plugins, manual | [features/places.md](features/places.md) |
+| Near duplicates and best version | [features/duplicates.md](features/duplicates.md) |
+| User interface: timeline, viewer, inbox, fixers, map | [features/interface.md](features/interface.md) |
+| Writing metadata and exporting | [features/export.md](features/export.md) |
+
+## Privacy and performance
+
+- The server listens on `127.0.0.1` only, with a random token in the URL it opens.
+- No telemetry. Map tiles come from OpenStreetMap and can point at a self-hosted or offline source.
+- Exports keep GPS only where the user decided to; a "strip GPS" option exists per export.
+- Location services are off by default; when enabled, only a small copy without metadata is sent, with faces
+  blurred locally first ([ADR 0006](adr/0006-location-plugins.md)).
+- The interface stays responsive with 100,000+ pictures: the timeline is virtualized and the API pages by date range.
+- Thumbnails come from archivero's cache; 1,600 px previews are rendered on first view and cached.
+- Videos are streamed with HTTP range requests; ExifTool runs as one persistent process (`-stay_open`).
+- HEIC through `pillow-heif`; RAW through the embedded JPEG preview.
+
+## Milestones
+
+The first useful version only reads: browsing the whole collection by date, with every copy located, is valuable
+before any fix is possible.
+
+1. **M0 — archivero media index** (in archivero): `archivero media`, the `media` table, thumbnail cache,
+   perceptual hashes, non-personal flags. Resumable, tested on the demo tree.
+2. **M1 — Read-only timeline:** `memento init`, `memento serve`, timeline, viewer with instances and metadata,
+   problems inbox (counts only).
+3. **M2 — Duplicates:** near-duplicate groups, best-version choice, comparison view.
+4. **M3 — Dates and export:** date candidates, date fixer with preview and undo, camera offsets, export by date with
+   tags, ExifTool writing and verification. First end-to-end release, checked against a real Synology Photos library.
+5. **M4 — Places:** events and scenes, geotagging from siblings, GPX import, map view, time zones from location;
+   the plugin interface and the first location services, with face blurring.
+6. **M5 — Polish:** desktop wrapper (pywebview), Windows support, translations.
+
+## Open questions
+
+- Does Synology Photos read tags written into videos (XMP inside MP4 and MOV)? Test on a real NAS before M3.
+- Export into the Synology Personal Space (`/homes/<user>/Photos`) or the Shared Space (`/photo`)? Decide at M3.
