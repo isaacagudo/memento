@@ -7,7 +7,7 @@ name = "memento-photos"
 version = "0.1.0.dev0"
 description = "Rebuild the story of a photo and video collection scattered across old backups, on top of archivero."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Isaac Agudo" }]
 dependencies = [

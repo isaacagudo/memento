@@ -19,7 +19,7 @@ that counts what needs fixing. Nothing can be changed yet: date fixes and export
 
 ## Install
 
-Not on PyPI yet. From a checkout (Python 3.9+; Node.js 20.19+ only to build the interface):
+Not on PyPI yet. From a checkout (Python 3.10+; Node.js 20.19+ only to build the interface):
 
 ```bash
 git clone https://github.com/isaacagudo/memento && cd memento
@@ -56,7 +56,7 @@ npm --prefix web run dev           # interface with hot reload, against a runnin
 ```
 
 For `npm run dev`, open the URL printed by `memento serve` once (it sets the session cookie for 127.0.0.1), then
-the Vite URL on 127.0.0.1. CI runs the tests on Python 3.9 and 3.13 and checks that the wheel ships the interface.
+the Vite URL on 127.0.0.1. CI runs the tests on Python 3.10 and 3.13 and checks that the wheel ships the interface.
 
 ## Documentation
 
