@@ -94,7 +94,7 @@ def cmd_serve(args):
     token = secrets.token_urlsafe(18)
     app = create_app(db_path, token=token)
     url = "http://127.0.0.1:%d/?token=%s" % (args.port, token)
-    print("memento %s at %s\n(press Ctrl+C to stop)" % (__version__, url))
+    print("memento %s at %s\n(press Ctrl+C to stop)" % (__version__, url), flush=True)
     if not args.no_browser:
         threading.Timer(1.0, webbrowser.open, (url,)).start()
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
