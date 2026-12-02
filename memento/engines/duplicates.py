@@ -7,9 +7,11 @@ same picture. They are found from archivero's 64-bit dHash, computed on each pic
    the hash's four 16-bit blocks (see ``near_pairs``) rather than by comparing every pair.
 2. **Confirmation.** The aspect ratios agree (within ``ASPECT_TOLERANCE``); when both photos carry a date in
    their content, it is the same to the second (a resized copy keeps its EXIF date, a burst does not); and their
-   thumbnails, reduced to 16 x 16 colour pixels, differ by at most ``PIXEL_TOLERANCE`` on average (the dHash only
-   sees brightness edges, so two different pictures with the same layout can share it). Flat pictures (almost all
-   dHash bits equal) say little, so they also need that matching date.
+   thumbnails, reduced to 16 x 16 colour pixels, differ by at most ``PIXEL_TOLERANCE`` on average, or
+   ``LOOKS_ONLY_TOLERANCE`` when the pair shares neither that date nor a file name (the dHash only sees brightness
+   edges, so two different pictures with the same layout can share it). Flat pictures (almost all dHash bits
+   equal) say little, so they also need that matching date. A file name shared by copies of both (``IMG_1234``
+   in two folders) is recorded, and the view can show those groups apart.
 3. **Groups.** Confirmed pairs are joined closest first; two groups are never joined when they hold different
    content dates, so an undated copy cannot chain two shots of a burst together.
 4. **Best version.** RAW original, then highest resolution, then camera original over re-encoded, then the most
@@ -29,6 +31,7 @@ MAX_DISTANCE = 6         # dHash bits that may differ between two versions of th
 ASPECT_TOLERANCE = 0.02  # relative difference allowed between aspect ratios
 LOW_DETAIL_BITS = 8      # fewer than this many bits set (or unset): a flat picture, needs a matching date
 PIXEL_TOLERANCE = 12     # mean difference (0-255) between two 16 x 16 colour reductions of the thumbnails
+LOOKS_ONLY_TOLERANCE = 12  # the same, for pairs that share neither a content date nor a file name
 SIGNATURE_PX = 16
 KINDS = ("image", "raw")
 
@@ -224,6 +227,12 @@ def choose(cands, members, kept=()):
 
 # ---------------------------------------------------------------- catalog cache
 
+def stem(path):
+    """File name without folder or extension, lower case: what copies of one picture usually share."""
+    name = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return name.rsplit(".", 1)[0].lower() if "." in name else name.lower()
+
+
 def candidates(con, oldest, plausible, thumbs=None):
     """Photos that can have near duplicates, from the attached inventory.
 
@@ -231,6 +240,9 @@ def candidates(con, oldest, plausible, thumbs=None):
     ``thumbs`` is archivero's thumbnail folder.
     """
     out = {}
+    names = defaultdict(set)
+    for h, path, inner in con.execute("SELECT hash, path, inner_path FROM inv.media_instances"):
+        names[h].add(stem(inner or path))
     rows = con.execute(
         "SELECT hash, kind, size, width, height, date_taken, gps_lat, gps_lon, make, model, software, dhash, "
         "thumb FROM inv.media WHERE kind IN ('image', 'raw') AND dhash IS NOT NULL "
@@ -246,11 +258,13 @@ def candidates(con, oldest, plausible, thumbs=None):
                   "original": camera_original(kind, make, model, software),
                   "metadata": int(bool(date)) + int(has_gps) + int(bool(make or model)),
                   "size": size or 0, "oldest": oldest.get(h) if oldest.get(h) is not None else float("inf"),
-                  "thumb": os.path.join(thumbs, thumb) if thumbs and thumb else None}
+                  "thumb": os.path.join(thumbs, thumb) if thumbs and thumb else None,
+                  "names": frozenset(names.get(h, ()))}
     return out
 
 
-def find(cands, radius=MAX_DISTANCE, pixel_tolerance=PIXEL_TOLERANCE, measures=None):
+def find(cands, radius=MAX_DISTANCE, pixel_tolerance=PIXEL_TOLERANCE, looks_only_tolerance=LOOKS_ONLY_TOLERANCE,
+         measures=None):
     """Confirmed pairs [(a, b, distance)] and the count of candidate pairs rejected, by reason.
 
     ``measures``, when a list, receives (distance, pixel difference or None, reason or None, hash a, hash b) for
@@ -274,7 +288,8 @@ def find(cands, radius=MAX_DISTANCE, pixel_tolerance=PIXEL_TOLERANCE, measures=N
             sa, sb = sig(a), sig(b)
             if sa is not None and sb is not None and len(sa) == len(sb):
                 diff = pixel_difference(sa, sb)
-                if why is None and diff > pixel_tolerance:
+                confirmed = bool(a["date"] and b["date"]) or bool(a["names"] & b["names"])
+                if why is None and diff > (pixel_tolerance if confirmed else looks_only_tolerance):
                     why = "pixels"
         if measures is not None:
             measures.append((d, diff, why, a["hash"], b["hash"]))
@@ -290,20 +305,22 @@ def store(con, cands, pairs):
     con.execute("DELETE FROM main.dup_pairs")
     con.execute("DELETE FROM main.dup_candidates")
     used = sorted({h for a, b, _ in pairs for h in (a, b)})
-    con.executemany("INSERT INTO main.dup_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    con.executemany("INSERT INTO main.dup_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [(h, cands[h]["date"], int(cands[h]["raw"]), cands[h]["pixels"], int(cands[h]["original"]),
                       cands[h]["metadata"], cands[h]["size"],
-                      None if cands[h]["oldest"] == float("inf") else cands[h]["oldest"]) for h in used])
+                      None if cands[h]["oldest"] == float("inf") else cands[h]["oldest"],
+                      "\n".join(sorted(cands[h].get("names", ())))) for h in used])
     con.executemany("INSERT INTO main.dup_pairs VALUES (?, ?, ?)", pairs)
 
 
 def _load(con):
     cands = {}
-    for h, date, raw, pixels, original, metadata, size, oldest in con.execute(
-            "SELECT hash, date, raw, pixels, original, metadata, size, oldest FROM main.dup_candidates"):
+    for h, date, raw, pixels, original, metadata, size, oldest, names in con.execute(
+            "SELECT hash, date, raw, pixels, original, metadata, size, oldest, names FROM main.dup_candidates"):
         cands[h] = {"hash": h, "date": date, "raw": bool(raw), "pixels": pixels or 0, "original": bool(original),
                     "metadata": metadata or 0, "size": size or 0,
-                    "oldest": oldest if oldest is not None else float("inf")}
+                    "oldest": oldest if oldest is not None else float("inf"),
+                    "names": frozenset(n for n in (names or "").split("\n") if n)}
     pairs = con.execute("SELECT a, b, distance FROM main.dup_pairs").fetchall()
     return cands, pairs
 
@@ -334,12 +351,13 @@ def regroup(con):
         # The picture's date: the content date of any version (they agree), else the kept version's timeline date
         date = next((cands[h]["date"] for h in order if cands[h]["date"]), None) or day.get(best) \
             or min((day[h] for h in order if day.get(h)), default=None)
-        groups.append((gid, best, len(order), saved, date[:10] if date else None, date, far[gid]))
+        common = frozenset.intersection(*(cands[h]["names"] for h in order))
+        groups.append((gid, best, len(order), saved, date[:10] if date else None, date, far[gid], int(bool(common))))
         for r, h in enumerate(order):
             members.append((h, gid, r, int(r == 0), why if r == 0 else None))
     con.execute("DELETE FROM main.dup_members")
     con.execute("DELETE FROM main.dup_groups")
-    con.executemany("INSERT INTO main.dup_groups VALUES (?, ?, ?, ?, ?, ?, ?)", groups)
+    con.executemany("INSERT INTO main.dup_groups VALUES (?, ?, ?, ?, ?, ?, ?, ?)", groups)
     con.executemany("INSERT INTO main.dup_members VALUES (?, ?, ?, ?, ?)", members)
     return len(groups)
 
@@ -380,6 +398,8 @@ SORTS = {"date": "g.date IS NULL, g.date, g.id",
          "saved": "g.saved DESC, g.id",
          "versions": "g.members DESC, g.saved DESC, g.id",
          "distance": "g.distance DESC, g.members DESC, g.id"}
+NAMES = {None: "1", "": "1", "same": "g.same_name = 1", "different": "g.same_name = 0"}
+GROUP_COLS = "g.id, g.best, g.members, g.saved, g.date, g.distance, g.same_name"
 
 
 def summary(con):
@@ -391,7 +411,8 @@ def summary(con):
     ex = con.execute("SELECT COUNT(*), COALESCE(SUM(n - 1), 0), COALESCE(SUM((n - 1) * size), 0) FROM "
                      "(SELECT COUNT(*) AS n, MAX(size) AS size FROM inv.media_instances GROUP BY hash) "
                      "WHERE n > 1").fetchone()
-    return {"groups": g[0], "assets": g[1], "extra": g[1] - g[0], "saved": g[2],
+    same = con.execute("SELECT COUNT(*) FROM main.dup_groups WHERE same_name = 1").fetchone()[0]
+    return {"groups": g[0], "assets": g[1], "extra": g[1] - g[0], "saved": g[2], "same_name": same,
             "decisions": {"keep": kept, "separate": sep},
             "exact": {"assets": ex[0], "copies": ex[1], "bytes": ex[2]},
             "max_distance": MAX_DISTANCE}
@@ -442,24 +463,27 @@ def merged(members):
 
 
 def _group(con, row):
-    gid, best, n, saved, date, far = row
+    gid, best, n, saved, date, far, same = row
     members = _members(con, gid)
     return {"id": gid, "best": best, "members": members, "count": n, "saved": saved, "date": date,
-            "max_distance": far, "merged": merged(members) if members else None}
+            "max_distance": far, "same_name": bool(same), "merged": merged(members) if members else None}
 
 
-def groups(con, sort="date", offset=0, limit=50):
+def groups(con, sort="date", offset=0, limit=50, names=None):
+    """A page of groups. ``names``: 'same' (one file name shared by every version), 'different', or None."""
     if sort not in SORTS:
         raise ValueError("unknown sort %r" % sort)
-    rows = con.execute("SELECT g.id, g.best, g.members, g.saved, g.date, g.distance FROM main.dup_groups g "
-                       "ORDER BY %s LIMIT ? OFFSET ?" % SORTS[sort], (limit, offset)).fetchall()
+    if names not in NAMES:
+        raise ValueError("unknown names filter %r" % names)
+    rows = con.execute("SELECT %s FROM main.dup_groups g WHERE %s ORDER BY %s LIMIT ? OFFSET ?"
+                       % (GROUP_COLS, NAMES[names], SORTS[sort]), (limit, offset)).fetchall()
     return [_group(con, r) for r in rows]
 
 
 def group_of(con, h):
     """The group an asset belongs to, or None."""
-    row = con.execute("SELECT g.id, g.best, g.members, g.saved, g.date, g.distance FROM main.dup_groups g "
-                      "JOIN main.dup_members d ON d.grp = g.id WHERE d.hash = ?", (h,)).fetchone()
+    row = con.execute("SELECT %s FROM main.dup_groups g JOIN main.dup_members d ON d.grp = g.id "
+                      "WHERE d.hash = ?" % GROUP_COLS, (h,)).fetchone()
     return _group(con, row) if row else None
 
 

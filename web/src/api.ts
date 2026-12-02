@@ -39,13 +39,7 @@ export interface Summary {
 }
 
 export type Queue =
-  | "no_date"
-  | "filename_date"
-  | "approx_date"
-  | "suspicious_date"
-  | "no_location"
-  | "unreadable"
-  | "near_duplicates";
+  "no_date" | "filename_date" | "approx_date" | "suspicious_date" | "no_location" | "unreadable" | "near_duplicates";
 
 export interface Days {
   days: [string, number, number][]; // day, count, suspicious
@@ -124,6 +118,7 @@ export interface DupGroup {
   saved: number;
   date: string | null;
   max_distance: number | null;
+  same_name: boolean;
   merged: Record<"date" | "gps" | "camera", Merged | null> | null;
 }
 
@@ -132,6 +127,7 @@ export interface DupSummary {
   assets: number;
   extra: number;
   saved: number;
+  same_name: number;
   decisions: { keep: number; separate: number };
   exact: { assets: number; copies: number; bytes: number };
   max_distance: number;
@@ -210,10 +206,10 @@ export const api = {
   asset: (h: string, f: Filters) => get<AssetDetail>(`/api/assets/${h}`, filterParams(f)),
   tags: (h: string) => get<RawTags>(`/api/assets/${h}/tags`),
   dupSummary: () => get<DupSummary>("/api/duplicates/summary"),
-  dupGroups: (sort: DupSort, offset: number, limit: number) =>
+  dupGroups: (sort: DupSort, names: string, offset: number, limit: number) =>
     get<{ items: DupGroup[] }>(
       "/api/duplicates",
-      new URLSearchParams({ sort, offset: String(offset), limit: String(limit) }),
+      new URLSearchParams({ sort, offset: String(offset), limit: String(limit), ...(names ? { names } : {}) }),
     ).then((r) => r.items),
   dupGroupOf: (h: string) => get<DupGroup>(`/api/duplicates/of/${h}`),
   dupSeparated: () =>

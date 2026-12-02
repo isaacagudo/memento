@@ -121,6 +121,7 @@ def cmd_duplicates(args):
           % (s["exact"]["assets"], s["exact"]["copies"], s["exact"]["bytes"] / 1e6))
     sizes = Counter(n for (n,) in con.execute("SELECT members FROM main.dup_groups"))
     print("Group sizes: " + (", ".join("%d: %d" % kv for kv in sorted(sizes.items())) or "none"))
+    print("Groups whose versions all share a file name: %d" % s["same_name"])
     reasons = Counter(r for (r,) in con.execute("SELECT reason FROM main.dup_members WHERE best = 1"))
     print("Best version chosen by: " + (", ".join("%s %d" % kv for kv in reasons.most_common()) or "none"))
     ratios = Counter()
@@ -193,26 +194,28 @@ def _stats_dates(cands, measures):
 
 
 def _stats_confirmed(cands, measures):
-    """Pairs that pass every check, by distance: confirmed by the same content date, or by looks only."""
+    """Pairs that pass every check, by distance: confirmed by the same content date, a shared file name, or looks."""
     from collections import defaultdict
-    rows = defaultdict(lambda: [0, 0, 0, 0])
+    rows = defaultdict(lambda: [0, 0, 0, 0, 0])
     for d, diff, why, a, b in measures:
         if why is not None:
             continue
         r = rows[d]
         if cands[a]["date"] and cands[b]["date"]:
             r[0] += 1
-        elif diff is None or diff <= 4:
+        elif cands[a]["names"] & cands[b]["names"]:
             r[1] += 1
-        elif diff <= 8:
+        elif diff is None or diff <= 4:
             r[2] += 1
-        else:
+        elif diff <= 8:
             r[3] += 1
+        else:
+            r[4] += 1
     from .engines.duplicates import MAX_DISTANCE
     print("\nPairs that pass every check (grouped only up to distance %d), by what confirms them:" % MAX_DISTANCE)
-    print("  dHash distance: same content date | looks only, pixel difference <=4, <=8, <=12")
+    print("  dHash distance: same content date | same file name | looks only, pixel difference <=4, <=8, <=12")
     for d in sorted(rows):
-        print("  %2d: %6d | %6d %6d %6d" % ((d,) + tuple(rows[d])))
+        print("  %2d: %6d | %6d | %6d %6d %6d" % ((d,) + tuple(rows[d])))
 
 
 def _stats_small(con):

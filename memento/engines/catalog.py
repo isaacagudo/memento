@@ -19,7 +19,7 @@ from . import duplicates
 PLACEHOLDER_DAYS = ("01-01",)  # a content date on 1 January at midnight is usually an unset clock
 
 # Bumped whenever the rules that place assets change, so existing catalogs are rebuilt (ADR 0009).
-CATALOG_RULES = "3"  # 3: near duplicates (ADR 0011)
+CATALOG_RULES = "4"  # 3, 4: near duplicates (ADR 0011)
 
 # Modification dates (ADR 0010). A modification day is judged by the dated copies saved that day: if most of
 # them were taken on another day, files were copied then, not shot. A day with too few dated copies to judge

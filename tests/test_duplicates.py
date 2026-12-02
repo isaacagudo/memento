@@ -44,7 +44,7 @@ def test_near_pairs_matches_brute_force():
 
 def cand(h, date=None, low=False, aspect=1.5, **kw):
     c = {"hash": h, "date": date, "low": low, "aspect": aspect, "raw": False, "pixels": 100, "original": False,
-         "metadata": 0, "size": 10, "oldest": 0.0}
+         "metadata": 0, "size": 10, "oldest": 0.0, "names": frozenset()}
     c.update(kw)
     return c
 
@@ -222,6 +222,32 @@ def test_decisions_are_kept_and_undoable(client, library):
     assert client.post("/api/duplicates/%s/keep" % h["other"]).status_code == 404   # not a candidate
     assert client.get("/api/duplicates", params={"sort": "nope"}).status_code == 400
     assert client.get("/api/duplicates", params={"sort": "distance"}).status_code == 200
+
+
+def test_file_names(client, library):
+    _, _, _, h = library
+    assert dup.stem("/a/Fotos/IMG_0001.JPG") == "img_0001" and dup.stem("x.zip/Pictures/DSC0500.jpg") == "dsc0500"
+    # The WhatsApp copy has another name, so the group does not share one
+    assert client.get("/api/duplicates/summary").json()["same_name"] == 0
+    assert client.get("/api/duplicates", params={"names": "same"}).json()["items"] == []
+    assert len(client.get("/api/duplicates", params={"names": "different"}).json()["items"]) == 1
+    client.post("/api/duplicates/%s/separate" % h["whatsapp"])
+    g = client.get("/api/duplicates", params={"names": "same"}).json()["items"]
+    assert len(g) == 1 and g[0]["same_name"] and g[0]["count"] == 3
+    client.delete("/api/duplicates/%s/decision" % h["whatsapp"])
+    assert client.get("/api/duplicates", params={"names": "nope"}).status_code == 400
+
+
+def test_stale_cache_tables_are_rebuilt(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "old.db")
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE dup_groups (id INTEGER PRIMARY KEY, best TEXT)")  # an older layout
+    con.commit()
+    con.close()
+    con = mdb._open_main(db)
+    assert "same_name" in [r[1] for r in con.execute("PRAGMA table_info(dup_groups)")]
+    con.close()
 
 
 def test_stats_command(library, capsys):

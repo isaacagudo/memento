@@ -42,6 +42,9 @@ of a burst.
   group. Both are rows in `dup_decisions`, keyed by content hash, so they survive catalog rebuilds; either can be
   undone. Candidates and pairs are part of the catalog cache ([ADR 0009](0009-catalog-cache-and-local-server.md));
   groups are recomputed from them whenever a decision changes. Nothing is deleted, from the backups or elsewhere.
+- **File names.** A group where a copy of every version has the same file name (without folder or extension, any
+  case) is marked as such and can be filtered: such groups are almost always the same picture, so the review can
+  focus on the others. A shared name does not override a different content date.
 - The thresholds are constants in `memento/engines/duplicates.py`. `memento duplicates --radius N` prints how
   candidate pairs spread by distance and pixel difference (numbers only), to tune them on a real collection.
 

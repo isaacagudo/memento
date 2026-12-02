@@ -19,6 +19,9 @@ versions). For each group it proposes the best version and merges the best metad
   be undone.
 - **Your choice.** "Keep this one" keeps another version; "Not the same" takes a photo out of its group (bursts
   without dates, look-alikes). Both are stored in `memento.db`, survive catalog rebuilds, and can be undone.
+- **File names.** Copies of one picture often keep its file name (`IMG_1234` in two folders). Groups where a copy
+  of every version shares a file name (folder, extension and case ignored) are marked "same file name", and the
+  view can show them apart from the rest, which are the ones worth reviewing.
 
 The discarded versions are not deleted. They are left out of the export and listed for archivero's cleanup proposals.
 
@@ -29,7 +32,9 @@ The discarded versions are not deleted. They are left out of the export and list
   doubtful ones). One column per version: thumbnail (opens the viewer),
   resolution, file, the date in the file and the timeline date, camera, software, GPS, identical copies, path and
   dHash distance to the kept version; the better values stand out. Buttons: "Keep this one", "Not the same" and
-  "Undo my choice"; photos taken out of their group are listed at the bottom, each with "Undo".
+  "Undo my choice"; after a choice the card stays in place and shows what is left of its group (or that it is no
+  longer a group), with "Undo"; photos taken out of their group are also listed at the bottom. A filter shows the
+  groups whose versions share a file name, or those that do not.
 - **Timeline.** "Other version" badge on versions not kept, and the filter "Hide other versions" to see the
   collection as the export will have it.
 - **Problems inbox.** "Near duplicates": the photos in a group.

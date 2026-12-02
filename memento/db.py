@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS dup_candidates (
     original INTEGER,              -- camera original: RAW, or camera make/model and no editing software
     metadata INTEGER,              -- 0-3: content date, GPS, camera
     size     INTEGER,
-    oldest   REAL                  -- earliest modification time of its copies
+    oldest   REAL,                 -- earliest modification time of its copies
+    names    TEXT                  -- file names of its copies, without folder or extension, one per line
 );
 CREATE TABLE IF NOT EXISTS dup_pairs (
     a        TEXT NOT NULL,
@@ -81,7 +82,8 @@ CREATE TABLE IF NOT EXISTS dup_groups (
     saved    INTEGER,              -- bytes of the other versions
     day      TEXT,
     date     TEXT,                 -- timeline date of the kept version
-    distance INTEGER               -- largest dHash distance of a pair in the group
+    distance INTEGER,              -- largest dHash distance of a pair in the group
+    same_name INTEGER              -- one file name is shared by a copy of every version
 );
 CREATE TABLE IF NOT EXISTS dup_members (
     hash     TEXT PRIMARY KEY,
@@ -182,11 +184,24 @@ def set_meta(con, key, value):
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
 
 
+# Cache tables whose columns changed during development: dropped and recreated when a column is missing (they hold
+# nothing but derived data; the catalog rules version makes the catalog rebuild them).
+CACHE_COLUMNS = {"dup_candidates": "names", "dup_groups": "same_name"}
+
+
+def _drop_stale_cache(con):
+    for table, column in CACHE_COLUMNS.items():
+        cols = [r[1] for r in con.execute("PRAGMA main.table_info(%s)" % table)]
+        if cols and column not in cols:
+            con.execute("DROP TABLE main.%s" % table)
+
+
 def _open_main(db_path):
     con = sqlite3.connect(file_uri(db_path), uri=True, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
+    _drop_stale_cache(con)
     con.executescript(SCHEMA)
     v = get_meta(con, "schema_version")
     if v is None:

@@ -207,10 +207,11 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost")):
         return duplicates.summary(store.con())
 
     @app.get("/api/duplicates")
-    def duplicate_groups(sort: str = "date", offset: int = 0, limit: int = Query(30, le=200)):
+    def duplicate_groups(sort: str = "date", offset: int = 0, limit: int = Query(30, le=200),
+                         names: Optional[str] = None):
         """A page of near-duplicate groups (sort: saved, versions, date, distance), versions best first."""
         try:
-            items = duplicates.groups(store.con(), sort=sort, offset=max(0, offset), limit=limit)
+            items = duplicates.groups(store.con(), sort=sort, offset=max(0, offset), limit=limit, names=names)
         except ValueError as err:
             raise HTTPException(400, str(err))
         return {"items": items}
