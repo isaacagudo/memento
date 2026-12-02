@@ -35,6 +35,7 @@ photos because he cannot trust his memory. memento does the same with photos who
 | 🕰️ **Dates fixed in batches** | From file names, folders, neighbouring photos and camera clock offsets, always previewed and undoable | M3 |
 | 📦 **A clean library** | `YYYY/MM/` by date, deduplicated, tags written with ExifTool and verified, RAW kept with a JPEG | M3 |
 | 🗺️ **Places** | GPS from photos of the same event, GPX tracks, a map, and optional plugins that read clues in the picture | M4 |
+| 🪄 **Old photos restored** | Enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine | M7 |
 
 ## 🖼️ What it looks like
 
@@ -44,6 +45,10 @@ photos because he cannot trust his memory. memento does the same with photos who
 
 <p align="center">
   <img src="docs/img/viewer.png" alt="memento viewer: large preview, every copy and its metadata" width="820">
+</p>
+
+<p align="center">
+  <img src="docs/img/restore.png" alt="memento viewer comparing two restorations of the same photo with a dividing line" width="820">
 </p>
 
 <sub>Screenshots from the demo collection (`scripts/demo_library.py`): drawn landscapes with real EXIF dates, cameras
@@ -72,6 +77,11 @@ collection, indexes it with archivero and links memento to it; then `cd /tmp/mem
 
 Optional: [ExifTool](https://exiftool.org) for the raw tags (`[all]` brings `pyexiftool`), `pillow-heif` for HEIC,
 and ffmpeg so archivero can index videos.
+
+Optional restoration (M7): put the model files in a folder (`python scripts/export_restore_models.py --out
+~/memento-models` builds them from the official weights) and start `memento serve --models ~/memento-models`, or run
+`memento worker --models ~/memento-models --listen <private ip> --provider coreml` on a faster machine and
+`memento serve --worker http://<that ip>:8766`. See [docs/features/restore.md](docs/features/restore.md).
 
 ## 🧭 How it works
 
@@ -112,6 +122,7 @@ flowchart LR
 | M4 | Events, places, GPX, map, location plugins with face blurring | |
 | M5 | Desktop wrapper, Windows, translations | |
 | M6 | Optional photo analysis: weak photos, subjects, similar pictures (local CLIP, optional model worker) | |
+| M7 | Optional photo restoration from the viewer: enlarge, restore faces, compare models (local models, optional model worker) | |
 
 Details in [`docs/DESIGN.md`](docs/DESIGN.md#milestones).
 
@@ -120,7 +131,7 @@ Details in [`docs/DESIGN.md`](docs/DESIGN.md#milestones).
 | Document | What it covers |
 |---|---|
 | [docs/DESIGN.md](docs/DESIGN.md) | Overview: goals, principles, data model, architecture, local API, milestones |
-| [docs/features/](docs/features/) | One file per feature: dates, places, duplicates, interface, export, photo analysis |
+| [docs/features/](docs/features/) | One file per feature: dates, places, duplicates, interface, export, photo analysis, restoration |
 | [docs/adr/](docs/adr/) | Architecture decision records: what was decided and why |
 
 ## 🤝 Contributing

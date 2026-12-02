@@ -1,0 +1,93 @@
+# Photo restoration
+
+Milestone: M7 (optional extra, independent of M2–M6). Decision: [ADR 0013](../adr/0013-on-demand-restoration-on-the-model-worker.md).
+
+Old, small and noisy photos can be enlarged and their faces restored with local models, one photo at a time, from
+the viewer. Each result is a new picture kept by memento; the original is never changed.
+
+## What the user gets
+
+- A **Restore** panel in the viewer of every photo: a super-resolution model, the final size (same, x2 or x4,
+  showing the pixels), and "restore faces".
+- The list of runs of that photo: model, size, time, faces found, where it ran, or the error.
+- **Compare**: the result fills the stage and the original (or another result) covers its left part; drag across
+  the picture, or the slider, to move the dividing line.
+- **Download** a result as JPEG, or **Delete** it.
+
+## Models
+
+| Id | Model | Use | Licence |
+| --- | --- | --- | --- |
+| `general-x4v3` | Real-ESRGAN general v3, denoise 0.5 | Default: fast, natural, mild noise removal | BSD-3-Clause |
+| `swinir-l` | SwinIR-L, real-world x4 GAN | Most detail; several times slower | Apache-2.0 |
+| `esrgan-x4plus` | Real-ESRGAN x4plus | Strong; painterly on noisy photos | BSD-3-Clause |
+| `codeformer` | CodeFormer, fidelity 0.7 | Faces; rebuilds features, may change the likeness | S-Lab 1.0, non-commercial only |
+| `yunet` | YuNet face detector | Finds faces for `codeformer` | MIT |
+
+Files (in the models folder), each checked by SHA-256 before first use:
+
+| File | SHA-256 |
+| --- | --- |
+| `realesr-general-x4v3-dn0.5_256.onnx` (5 MB) | `52b9ff12b7bfc9d35f6731abecd3e57464407dd05a8475fe3f96742cf09e3530` |
+| `SwinIR-L_realx4_128.onnx` (130 MB) | `f3cfe132855eda3b8c57725564bf86ef53eb7dfff8d4f6ad8549d0dbb6f7d552` |
+| `RealESRGAN_x4plus_128.onnx` (67 MB) | `7a0dbc57329d73e830c06e637c36968aa4bbfa3ee9e3f059f14535e4bd1fc234` |
+| `CodeFormer_w0.7_512.onnx` (377 MB) | `452016fa794da6fc159dc2ffa9943dc385545b269dcd95bc84da1bd7f88763ad` |
+| `face_detection_yunet_2023mar.onnx` | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
+
+`scripts/export_restore_models.py` rebuilds the four converted files from the official weights (PyTorch needed
+once, only for the conversion) and copies YuNet from OpenCV Zoo. A missing file only hides its model.
+
+## How it works
+
+1. The viewer posts `{model, scale, faces}`; memento records a queued run in `res_jobs`.
+2. One background thread takes runs in order. It reads a copy of the picture (a file on disk, or an archive member
+   streamed in memory), decodes it upright (RAW files give their largest embedded JPEG) and sends it as PNG to the
+   runner.
+3. The runner enlarges with the model tile by tile (tiles overlap by 32 px; each drops its outer half-overlap and
+   blends the rest, so there are no seams), resizes to the chosen size (x4 then halve for x2, which also looks more
+   natural), then restores faces: YuNet finds them, each is aligned to a 512 px crop, restored, and pasted back
+   inside a soft oval that leaves hair and background alone. Faces under 24 px in the original are left alone.
+4. The result comes back as JPEG (quality 95) and is written to `<memento.db>.restored/<ab>/<hash>-<run>.jpg`.
+
+Limits: enlarging up to 2.5 MP input; faces only, up to 40 MP.
+
+| Table (memento.db) | Holds |
+| --- | --- |
+| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner)` | One row per run |
+
+## Where the models run
+
+- **Model worker** (recommended when memento runs in a VM or on a NAS): `memento worker` on a faster machine, for
+  example the Mac hosting the VM, with CoreML. It listens on the address given (default `127.0.0.1`; use the private
+  address the memento machine reaches), requires the token in `~/.config/memento/worker-token` (created on first
+  start, owner-only), and keeps nothing.
+- **In memento's process**: `memento serve --models FOLDER [--provider cpu|coreml|cuda]`.
+
+Either needs `pip install 'memento-photos[restore]'` (ONNX Runtime, NumPy, OpenCV) on the machine that runs the
+models. CoreML compiles each model on first use (minutes for the large ones) and caches it in
+`~/.cache/memento/coreml`; if CoreML refuses a model, the CPU runs it.
+
+Speed on 2–4 cloud CPU cores for a 640 × 480 photo: general v3 about 3 s, Real-ESRGAN x4plus about 60–75 s,
+SwinIR-L about 3 minutes, CodeFormer about 4 s per face. On an Apple M1 Pro with CoreML, Real-ESRGAN x4plus took
+about 20 s per input megapixel.
+
+## Commands
+
+```
+memento worker --models ~/memento-models --listen 192.168.64.1 --provider coreml   # on the Mac
+memento serve --worker http://192.168.64.1:8766                                     # on the VM
+memento serve --models ~/memento-models                                             # or: run them here
+```
+
+Copy `~/.config/memento/worker-token` from the worker machine to the same path on the memento machine (or point
+`--worker-token-file` at it).
+
+**API:** `GET /api/restore` (available, where, models), `GET|POST /api/assets/<hash>/restorations`,
+`GET /api/restorations/<id>/image[?download=true]`, `DELETE /api/restorations/<id>`. The worker: `GET /health`,
+`POST /restore?model=&scale=&faces=` with the PNG as the body and `Authorization: Bearer <token>`.
+
+## Not in this feature
+
+- Deblurring of camera shake and JPEG artifact removal: the models tried did not help on real old photos.
+- Diffusion-based restoration (SUPIR and similar): far slower and invents more; to be tested separately.
+- Using a restored copy in the export: decided with the export (M3).

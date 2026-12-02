@@ -3,6 +3,8 @@
   memento init --from inventory.db           # link memento.db to an existing archivero inventory
   memento init --folder ~/Pictures           # no inventory yet: run archivero's media scan first
   memento serve                              # start the local server and open the browser
+  memento serve --worker http://192.168.64.1:8766   # restoration on a model worker (ADR 0013)
+  memento worker --models ~/memento-models --listen 192.168.64.1 --provider coreml
 """
 
 import argparse
@@ -17,6 +19,9 @@ from . import db as mdb
 
 DEFAULT_DB = "memento.db"
 DEFAULT_PORT = 8765
+DEFAULT_WORKER_PORT = 8766
+DEFAULT_TOKEN_FILE = "~/.config/memento/worker-token"
+RESTORE_EXTRA = "pip install 'memento-photos[restore]'"
 
 
 def _inside(path, root):
@@ -90,13 +95,77 @@ def cmd_serve(args):
 
     import uvicorn
     from .api.app import create_app
+    from .engines.restorations import Restorations
+    runner, reason = _restore_runner(args)
+    print("Restoration: %s" % (runner.where if runner else reason))
     token = secrets.token_urlsafe(18)
-    app = create_app(db_path, token=token)
+    app = create_app(db_path, token=token, restorations=Restorations(db_path, runner, reason or ""))
     url = "http://127.0.0.1:%d/?token=%s" % (args.port, token)
     print("memento %s at %s\n(press Ctrl+C to stop)" % (__version__, url))
     if not args.no_browser:
         threading.Timer(1.0, webbrowser.open, (url,)).start()
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+
+
+def _missing_restore_modules():
+    import importlib.util
+    return [m for m in ("numpy", "onnxruntime", "cv2") if importlib.util.find_spec(m) is None]
+
+
+def _restore_runner(args):
+    """(runner, None) for restoration on a worker or in this process, or (None, why it is off)."""
+    from .restore import engine
+    if args.worker:
+        path = os.path.expanduser(args.worker_token_file)
+        try:
+            with open(path) as f:
+                token = f.read().strip()
+        except OSError:
+            sys.exit("No worker token at %s: copy the file that 'memento worker' created on the other machine, "
+                     "or give its path with --worker-token-file." % path)
+        return engine.WorkerClient(args.worker, token), None
+    if args.models:
+        missing = _missing_restore_modules()
+        if missing:
+            return None, "local models need %s (%s)" % (", ".join(missing), RESTORE_EXTRA)
+        from .restore.models import ModelDir
+        restorer = engine.Restorer(ModelDir(args.models), engine.Backend(args.provider, args.threads))
+        return engine.LocalRunner(restorer), None
+    return None, ("off: start memento serve with --worker URL (a 'memento worker' on a faster machine) "
+                  "or --models FOLDER (run the models here)")
+
+
+def cmd_worker(args):
+    missing = _missing_restore_modules()
+    if missing:
+        sys.exit("memento worker needs %s: %s" % (", ".join(missing), RESTORE_EXTRA))
+    import uvicorn
+    from .restore import engine
+    from .restore.models import ModelDir
+    from .restore.worker import create_worker_app, read_or_create_token
+    models = ModelDir(args.models)
+    present = models.available()
+    if not any(present.values()):
+        sys.exit("No model files in %s. See docs/features/restore.md for the files and their SHA-256." % models.folder)
+    token, created = read_or_create_token(args.token_file)
+    runner = engine.LocalRunner(engine.Restorer(models, engine.Backend(args.provider, args.threads)),
+                                where="worker on %s" % args.listen)
+    print("memento worker %s on http://%s:%d (provider %s)" % (__version__, args.listen, args.port, args.provider))
+    print("Models in %s: %s" % (models.folder, ", ".join("%s %s" % (k, "ok" if v else "missing")
+                                                       for k, v in present.items())))
+    print("Token: %s%s. Copy this file to the machine that runs memento serve."
+          % (os.path.expanduser(args.token_file), " (new)" if created else ""))
+    if args.listen in ("0.0.0.0", "::"):
+        print("Warning: listening on every interface. Prefer the private address the other machine uses.")
+    uvicorn.run(create_worker_app(runner, token), host=args.listen, port=args.port, log_level="warning")
+
+
+def _add_restore_args(p, local=True):
+    if local:
+        p.add_argument("--models", metavar="FOLDER", help="folder with the restoration models (ONNX)")
+    p.add_argument("--provider", choices=("cpu", "coreml", "cuda"), default="cpu",
+                   help="ONNX Runtime execution provider for the models (default: cpu)")
+    p.add_argument("--threads", type=int, default=0, help="CPU threads for the models (0: all)")
 
 
 def main(argv=None):
@@ -118,7 +187,21 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=DEFAULT_PORT)
     p.add_argument("--no-browser", action="store_true", help="only print the URL")
     p.add_argument("--refresh", action="store_true", help="rebuild the catalog cache even if nothing changed")
+    p.add_argument("--worker", metavar="URL", help="restoration on a model worker, e.g. http://192.168.64.1:8766")
+    p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
+                   help="the worker's token, copied from the worker machine (default: %s)" % DEFAULT_TOKEN_FILE)
+    _add_restore_args(p)
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("worker", help="serve the restoration models to memento on another machine")
+    p.add_argument("--models", metavar="FOLDER", required=True, help="folder with the restoration models (ONNX)")
+    p.add_argument("--listen", default="127.0.0.1",
+                   help="address to listen on: the private address the memento machine reaches (default: 127.0.0.1)")
+    p.add_argument("--port", type=int, default=DEFAULT_WORKER_PORT)
+    p.add_argument("--token-file", default=DEFAULT_TOKEN_FILE,
+                   help="token file, created if missing (default: %s)" % DEFAULT_TOKEN_FILE)
+    _add_restore_args(p, local=False)
+    p.set_defaults(func=cmd_worker)
 
     args = ap.parse_args(argv)
     args.func(args)

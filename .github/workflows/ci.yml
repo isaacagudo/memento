@@ -22,7 +22,7 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: ExifTool (raw tags in the viewer)
         run: sudo apt-get update -q && sudo apt-get install -y -q libimage-exiftool-perl
-      - run: pip install -e ".[dev,exiftool]"
+      - run: pip install -e ".[dev,exiftool,restore]" onnx
       - run: python -m pytest -q
 
   interface:

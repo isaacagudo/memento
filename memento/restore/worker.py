@@ -1,0 +1,77 @@
+"""``memento worker``: the restoration models served over HTTP for memento on another machine (ADR 0013).
+
+Typical use: memento runs in a Linux VM next to the backups, and the worker runs on the Mac that hosts it, where
+CoreML is much faster. The worker keeps nothing: it receives one decoded picture, returns the result and forgets
+both. Every request needs the token (``Authorization: Bearer …``).
+"""
+
+import json
+import os
+import secrets
+import stat
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+
+from .. import __version__
+from .engine import Options, OptionsError
+
+MAX_BODY = 64 * 1024 * 1024
+
+
+def create_worker_app(runner, token):
+    """The worker's HTTP app around a runner (LocalRunner in production, a fake one in tests)."""
+    app = FastAPI(title="memento worker", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+
+    @app.middleware("http")
+    async def require_token(request: Request, call_next):
+        given = request.headers.get("authorization", "")
+        if not (given.startswith("Bearer ") and secrets.compare_digest(given[7:], token)):
+            return JSONResponse({"detail": "missing or wrong worker token"}, status_code=401)
+        return await call_next(request)
+
+    @app.get("/health")
+    def health():
+        out = runner.describe()
+        out["version"] = __version__
+        return out
+
+    @app.post("/restore")
+    async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0"):
+        try:
+            opts = Options.from_params(model, scale, faces)
+        except OptionsError as err:
+            raise HTTPException(400, str(err))
+        size = int(request.headers.get("content-length") or 0)
+        if size > MAX_BODY:
+            raise HTTPException(413, "picture larger than %d MB" % (MAX_BODY >> 20))
+        body = await request.body()
+        if not body or len(body) > MAX_BODY:
+            raise HTTPException(400 if not body else 413, "send one picture as the request body")
+        try:
+            from starlette.concurrency import run_in_threadpool
+            data, info = await run_in_threadpool(runner.run, body, opts)
+        except OptionsError as err:
+            raise HTTPException(400, str(err))
+        except Exception as err:  # noqa: BLE001  model errors are reported to memento, which records them
+            raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
+        return Response(data, media_type="image/jpeg", headers={"X-Memento-Info": json.dumps(info)})
+
+    return app
+
+
+def read_or_create_token(path):
+    """The token stored in 'path' (owner-only file), created with a random value if missing."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if os.path.isfile(path):
+        with open(path) as f:
+            token = f.read().strip()
+        if len(token) < 16:
+            raise SystemExit("%s holds no usable token (16 characters or more)." % path)
+        return token, False
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    token = secrets.token_urlsafe(24)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, stat.S_IRUSR | stat.S_IWUSR)
+    with os.fdopen(fd, "w") as f:
+        f.write(token + "\n")
+    return token, True

@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -21,6 +21,9 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import __version__
 from .. import db as mdb
 from ..engines import catalog, preview, tags
+from ..engines.restorations import Restorations
+from ..restore import models as restore_models
+from ..restore.engine import MAX_SR_MEGAPIXELS, Options, OptionsError
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 HASH_RE = re.compile(r"^[0-9a-f]{16,128}$")
@@ -48,13 +51,17 @@ class Store:
         return c
 
 
-def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost")):
+def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restorations=None):
+    """restorations: the queue of restoration runs (engines/restorations.py); None: restoration not set up."""
     token = token or secrets.token_urlsafe(18)
     store = Store(db_path)
+    restorations = restorations or Restorations(store.db_path)
 
     @asynccontextmanager
     async def lifespan(app):
+        restorations.resume()
         yield
+        restorations.stop(timeout=2)
         tags.close()
 
     app = FastAPI(title="memento", version=__version__, docs_url="/docs", redoc_url=None, lifespan=lifespan)
@@ -195,6 +202,57 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost")):
                     return {"available": False, "reason": "ExifTool could not read it: %s" % err}
         return {"available": False, "reason": "no copy on disk is reachable now (copies inside archives are "
                                               "not read for raw tags)"}
+
+    @app.get("/api/restore")
+    def restore_status():
+        """Whether restoration is available, where it runs, and the models it offers."""
+        out = restorations.status()
+        present = out.get("models") if isinstance(out.get("models"), dict) else {}
+        if not present.get(restore_models.DETECTOR):
+            present = dict(present, **{restore_models.FACE_MODEL: False})   # faces need the detector too
+        out["models"] = [dict(m, available=bool(present.get(m["id"]))) for m in restore_models.describe()]
+        out["max_megapixels"] = MAX_SR_MEGAPIXELS
+        return out
+
+    @app.get("/api/assets/{h}/restorations")
+    def restoration_list(h: str):
+        """Restoration runs of one asset, oldest first."""
+        check_hash(h)
+        return {"items": restorations.list(store.con(), h)}
+
+    @app.post("/api/assets/{h}/restorations", status_code=201)
+    def restoration_new(h: str, model: Optional[str] = Body(None), scale: int = Body(2), faces: bool = Body(False)):
+        """Queue a restoration run: a super-resolution model, the final scale (1, 2, 4) and/or face restoration."""
+        check_hash(h)
+        try:
+            return restorations.submit(store.con(), h, Options(model or None, scale, faces))
+        except OptionsError as err:
+            raise HTTPException(400, str(err))
+        except LookupError as err:
+            raise HTTPException(404, str(err))
+
+    @app.get("/api/restorations/{job_id}/image")
+    def restoration_image(job_id: int, download: bool = False):
+        """The restored picture (JPEG)."""
+        job = restorations.get(store.con(), job_id)
+        p = restorations.path(job)
+        if p is None:
+            raise HTTPException(404, "no restored picture for this run")
+        name = "%s-%s-x%d%s.jpg" % (job["hash"][:12], job["model"] or "faces", job["scale"],
+                                    "-faces" if job["faces"] and job["model"] else "")
+        return FileResponse(p, media_type="image/jpeg", filename=name,
+                            content_disposition_type="attachment" if download else "inline",
+                            headers={"Cache-Control": "private, max-age=86400"})
+
+    @app.delete("/api/restorations/{job_id}")
+    def restoration_delete(job_id: int):
+        """Delete a finished or failed run and its picture (only memento's own copy; the original is untouched)."""
+        try:
+            if not restorations.delete(store.con(), job_id):
+                raise HTTPException(409, "the run has not finished yet")
+        except LookupError as err:
+            raise HTTPException(404, str(err))
+        return {"deleted": job_id}
 
     if (STATIC / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(STATIC), html=True), name="static")

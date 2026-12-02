@@ -55,6 +55,27 @@ CREATE TABLE IF NOT EXISTS cat_instance_sources (
     path      TEXT PRIMARY KEY,    -- media_instances.path
     source_id INTEGER NOT NULL
 );
+
+-- Restorations (engines/restorations.py, ADR 0013): one row per requested run. The result is a new JPEG in
+-- <memento.db>.restored/; the original is only read.
+CREATE TABLE IF NOT EXISTS res_jobs (
+    id       INTEGER PRIMARY KEY,
+    hash     TEXT NOT NULL,        -- the asset restored
+    model    TEXT,                 -- super-resolution model id, NULL: faces only
+    scale    INTEGER NOT NULL,     -- final size against the original: 1, 2 or 4
+    faces    INTEGER NOT NULL,     -- 1: faces restored too
+    status   TEXT NOT NULL,        -- queued | running | done | failed
+    error    TEXT,
+    created  REAL NOT NULL,
+    finished REAL,
+    seconds  REAL,                 -- model time reported by the runner
+    n_faces  INTEGER,
+    width    INTEGER,
+    height   INTEGER,
+    file     TEXT,                 -- relative to <memento.db>.restored/
+    runner   TEXT                  -- where it ran: "this computer" or the worker address
+);
+CREATE INDEX IF NOT EXISTS idx_res_jobs_hash ON res_jobs(hash);
 """
 
 
@@ -129,6 +150,11 @@ def thumbs_dir(inventory):
 def cache_dir(db_path):
     """memento's own cache (large previews): <memento.db>.cache/"""
     return os.path.abspath(db_path) + ".cache"
+
+
+def restored_dir(db_path):
+    """Restored copies (ADR 0013): <memento.db>.restored/. Not a cache: each file is the result of a run."""
+    return os.path.abspath(db_path) + ".restored"
 
 
 def get_meta(con, key, default=None):

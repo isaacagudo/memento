@@ -16,6 +16,7 @@ changes; a new record supersedes it and the old one's status points to the new o
 | [0008](0008-timeline-date-before-date-fixes.md) | Timeline date before any date fix: content date, else file-name date | Accepted |
 | [0009](0009-catalog-cache-and-local-server.md) | A catalog cache in memento.db, served by a local token-protected server | Accepted |
 | [0012](0012-local-photo-analysis-with-clip.md) | Local photo analysis with CLIP, served by an optional model worker | Accepted |
+| [0013](0013-on-demand-restoration-on-the-model-worker.md) | On-demand photo restoration from the viewer, run on the model worker | Accepted |
 
 Decisions about the media index and non-personal images live in
 [archivero's ADRs](https://github.com/isaacagudo/archivero/tree/main/docs/adr).
