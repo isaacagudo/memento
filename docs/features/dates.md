@@ -15,7 +15,7 @@ and flags the cases where candidates disagree or look like copy dates.
 | Date in a folder name | `2007-06 Viaje a Roma`, `Verano 2009` | Medium: a range, not a moment |
 | Neighbours in sequence | `DSC_0412` between dated `DSC_0411` and `DSC_0413` from the same camera | Medium: interpolated |
 | Source machine | Personal files of that source span 2006–2008 (from archivero) | Low: a plausibility check |
-| File modification date | `mtime` | Low; ignored when archivero flags it as a copy date |
+| File modification date | `mtime` | Low; ignored on copy days (ADR 0010: most dated copies modified that day were taken on another day). Already used by the M1 timeline as an approximate fallback |
 
 ## Suspicious dates
 

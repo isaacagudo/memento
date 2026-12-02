@@ -66,8 +66,9 @@ unknown major version. ([ADR 0002](adr/0002-archivero-dependency.md))
 
 The **effective value** of a field is the latest accepted edit, else the best candidate, else the value read from the
 file. The timeline, the map and the export all use effective values. Until date candidates exist (M3), the timeline
-places an asset by the date in its content, else by a date in a copy's file name, else under "No date"
-([ADR 0008](adr/0008-timeline-date-before-date-fixes.md)).
+places an asset by the date in its content, else by a date in a copy's file name, else by the earliest modification
+date of its copies, skipping days when files were only copied (shown as approximate), else under "No date"
+([ADR 0008](adr/0008-timeline-date-before-date-fixes.md), [ADR 0010](adr/0010-approximate-date-from-modification-time.md)).
 
 ## Architecture
 

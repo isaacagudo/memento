@@ -215,6 +215,11 @@ export function Timeline({ days, filters, onOpen, focus }: Props) {
                           name
                         </span>
                       )}
+                      {it.date_source === "mtime" && (
+                        <span className="badge fn" title="Approximate: the oldest modification date of its copies">
+                          ≈ modified
+                        </span>
+                      )}
                       {it.nonpersonal && (
                         <span className="badge np" title="Flagged by archivero as not a personal photo">
                           not personal

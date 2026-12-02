@@ -1,6 +1,6 @@
 # 0008. Timeline date before any date fix: content date, else file-name date
 
-- Status: Accepted
+- Status: Accepted; amended by [0010](0010-approximate-date-from-modification-time.md) (modification dates)
 - Date: 2026-11-28
 
 ## Context

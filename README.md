@@ -29,7 +29,7 @@ photos because he cannot trust his memory. memento does the same with photos who
 | 🗓️ **One timeline** | Every photo and video from every backup, by year, month and day, with a density strip to jump around. Virtualized, so large collections scroll smoothly | ✅ M1 |
 | 📍 **Every copy located** | Identical copies are one picture: the viewer lists every path and archive that holds it, and the **machine it came from** (*"Windows XP, probably a Dell laptop"*) | ✅ M1 |
 | 🧹 **Only your photos** | Icons, wallpapers, sample pictures and web caches that [archivero](https://github.com/isaacagudo/archivero) flagged are hidden, one click away | ✅ M1 |
-| 📥 **Problems inbox** | No date, date only in the file name, suspicious dates (cameras that were never set), no location, unreadable files | ✅ M1 (counts) |
+| 📥 **Problems inbox** | No date, date only in the file name, approximate date from the modification time, suspicious dates (cameras that were never set), no location, unreadable files | ✅ M1 (counts) |
 | 🔍 **All the metadata** | Normalized fields side by side with the raw EXIF, QuickTime and XMP tags (ExifTool) | ✅ M1 |
 | 👯 **Near duplicates** | The same picture resized or recompressed by WhatsApp, Facebook or e-mail, with the best version chosen and the best metadata merged | M2 |
 | 🕰️ **Dates fixed in batches** | From file names, folders, neighbouring photos and camera clock offsets, always previewed and undoable | M3 |
@@ -89,8 +89,9 @@ flowchart LR
   a 320 px thumbnail and a perceptual hash. memento only reads its results, so opening the timeline takes seconds.
 - **Assets, not files.** One picture is one asset, however many copies the backups hold; every decision is attached
   to the asset.
-- **Evidence, not guesses.** Each date says where it came from: the photo itself, or a date in a file name
-  ([ADR 0008](docs/adr/0008-timeline-date-before-date-fixes.md)).
+- **Evidence, not guesses.** Each date says where it came from: the photo itself, a date in a file name, or, marked
+  as approximate, the oldest modification date of its copies, skipping days when files were only copied
+  ([ADR 0008](docs/adr/0008-timeline-date-before-date-fixes.md), [ADR 0010](docs/adr/0010-approximate-date-from-modification-time.md)).
 
 ## 🛡️ Safety promise
 

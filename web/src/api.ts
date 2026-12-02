@@ -35,7 +35,7 @@ export interface Summary {
   exiftool: string | null;
 }
 
-export type Queue = "no_date" | "filename_date" | "suspicious_date" | "no_location" | "unreadable";
+export type Queue = "no_date" | "filename_date" | "approx_date" | "suspicious_date" | "no_location" | "unreadable";
 
 export interface Days {
   days: [string, number, number][]; // day, count, suspicious
