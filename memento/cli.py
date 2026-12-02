@@ -3,6 +3,7 @@
   memento init --from inventory.db           # link memento.db to an existing archivero inventory
   memento init --folder ~/Pictures           # no inventory yet: run archivero's media scan first
   memento serve                              # start the local server and open the browser
+  memento duplicates                         # near-duplicate counts (numbers only), for tuning
 """
 
 import argparse
@@ -99,6 +100,137 @@ def cmd_serve(args):
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
 
+def cmd_duplicates(args):
+    """Near-duplicate counts, and how candidate pairs spread by dHash distance and pixel difference."""
+    db_path = os.path.abspath(args.db)
+    try:
+        con = mdb.connect(db_path)
+    except mdb.InventoryError as err:
+        sys.exit(str(err))
+    from collections import Counter, defaultdict
+    from .engines import catalog, duplicates as dup
+    catalog.refresh(con, log=print)
+    s = dup.summary(con)
+    print("Near duplicates (dHash distance <= %d, pixel difference <= %d):"
+          % (dup.MAX_DISTANCE, dup.PIXEL_TOLERANCE))
+    print("  %d groups, %d photos, %d extra versions, %.1f MB in the extra versions"
+          % (s["groups"], s["assets"], s["extra"], s["saved"] / 1e6))
+    print("  decisions: %d kept by hand, %d taken out of a group" % (s["decisions"]["keep"],
+                                                                     s["decisions"]["separate"]))
+    print("Exact copies: %d assets with more than one copy, %d extra copies, %.1f MB"
+          % (s["exact"]["assets"], s["exact"]["copies"], s["exact"]["bytes"] / 1e6))
+    sizes = Counter(n for (n,) in con.execute("SELECT members FROM main.dup_groups"))
+    print("Group sizes: " + (", ".join("%d: %d" % kv for kv in sorted(sizes.items())) or "none"))
+    reasons = Counter(r for (r,) in con.execute("SELECT reason FROM main.dup_members WHERE best = 1"))
+    print("Best version chosen by: " + (", ".join("%s %d" % kv for kv in reasons.most_common()) or "none"))
+    ratios = Counter()
+    for (gid,) in con.execute("SELECT id FROM main.dup_groups"):
+        px = [p for (p,) in con.execute("SELECT c.pixels FROM main.dup_members d JOIN main.dup_candidates c "
+                                        "ON c.hash = d.hash WHERE d.grp = ? ORDER BY d.rank", (gid,))]
+        if px and px[-1]:
+            r = max(px) / max(1, min(px))
+            ratios["same size" if r < 1.05 else "up to 4x" if r <= 4 else "4x to 16x" if r <= 16 else "over 16x"] += 1
+    print("Largest / smallest version, in pixels: " + (", ".join("%s %d" % kv for kv in ratios.items()) or "none"))
+    if args.radius is not None:
+        oldest = dict(con.execute("SELECT hash, MIN(mtime) FROM inv.media_instances GROUP BY hash").fetchall())
+        cands = dup.candidates(con, oldest, catalog.plausible, mdb.thumbs_dir(mdb.get_meta(con, "inventory")))
+        measures = []
+        dup.find(cands, radius=args.radius, measures=measures)
+        print("\nCandidate pairs among %d photos (%d flat), up to dHash distance %d:"
+              % (len(cands), sum(c["low"] for c in cands.values()), args.radius))
+        print("  dHash distance: pairs | kept | apart by date, aspect, flat, pixels | pixel difference <=4, <=8, "
+              "<=12, <=20, >20")
+        by = defaultdict(list)
+        for d, diff, why, _, _ in measures:
+            by[d].append((diff, why))
+        for d in sorted(by):
+            rows = by[d]
+            why = Counter(w for _, w in rows)
+            diffs = [x for x, _ in rows if x is not None]
+            bins = [sum(1 for x in diffs if lo < x <= hi) for lo, hi in ((-1, 4), (4, 8), (8, 12), (12, 20))]
+            bins.append(sum(1 for x in diffs if x > 20))
+            print("  %2d: %6d | %6d | %5d %5d %5d %5d | %s" % (
+                d, len(rows), why[None], why["date"], why["aspect"], why["low_detail"], why["pixels"],
+                " ".join("%5d" % b for b in bins)))
+        _stats_dates(cands, measures)
+        _stats_confirmed(cands, measures)
+    _stats_small(con)
+    con.close()
+
+
+def _seconds(date):
+    from datetime import datetime
+    return datetime.strptime(date[:19], "%Y-%m-%d %H:%M:%S").timestamp()
+
+
+def _stats_dates(cands, measures):
+    """Look-alike pairs (pixel difference <= 4) kept apart only by their content dates: how far apart they are.
+
+    Seconds or minutes: bursts. Whole hours: probably the same photo with its clock or time zone fixed on one copy.
+    """
+    from collections import Counter
+    gaps = Counter()
+    for d, diff, why, a, b in measures:
+        if why != "date" or diff is None or diff > 4:
+            continue
+        g = abs(_seconds(cands[a]["date"]) - _seconds(cands[b]["date"]))
+        if g <= 2:
+            gaps["<= 2 s"] += 1
+        elif g <= 60:
+            gaps["<= 1 min"] += 1
+        elif g <= 3600 and abs(g - 3600) > 2:
+            gaps["<= 1 h"] += 1
+        elif g <= 86400 * 2 and min(g % 3600, 3600 - g % 3600) <= 2:
+            gaps["whole hours (clock or time zone fixed?)"] += 1
+        elif g <= 86400:
+            gaps["1 h to 1 day"] += 1
+        elif g <= 86400 * 366:
+            gaps["1 day to 1 year"] += 1
+        else:
+            gaps["over 1 year"] += 1
+    print("\nLook-alike pairs (pixel difference <= 4) kept apart by their dates, by time between them:")
+    print("  " + (", ".join("%s: %d" % kv for kv in gaps.most_common()) or "none"))
+
+
+def _stats_confirmed(cands, measures):
+    """Pairs that pass every check, by distance: confirmed by the same content date, or by looks only."""
+    from collections import defaultdict
+    rows = defaultdict(lambda: [0, 0, 0, 0])
+    for d, diff, why, a, b in measures:
+        if why is not None:
+            continue
+        r = rows[d]
+        if cands[a]["date"] and cands[b]["date"]:
+            r[0] += 1
+        elif diff is None or diff <= 4:
+            r[1] += 1
+        elif diff <= 8:
+            r[2] += 1
+        else:
+            r[3] += 1
+    from .engines.duplicates import MAX_DISTANCE
+    print("\nPairs that pass every check (grouped only up to distance %d), by what confirms them:" % MAX_DISTANCE)
+    print("  dHash distance: same content date | looks only, pixel difference <=4, <=8, <=12")
+    for d in sorted(rows):
+        print("  %2d: %6d | %6d %6d %6d" % ((d,) + tuple(rows[d])))
+
+
+def _stats_small(con):
+    """Photos under 0.5 megapixels with a camera in their EXIF (reduced copies that kept it), per camera."""
+    rows = con.execute(
+        "SELECT m.make, m.model, COUNT(*), SUM(d.best = 0), SUM(d.best = 1) FROM inv.media m "
+        "LEFT JOIN main.dup_members d ON d.hash = m.hash WHERE m.kind = 'image' AND m.width * m.height < 500000 "
+        "AND (m.make IS NOT NULL OR m.model IS NOT NULL) AND COALESCE(m.nonpersonal, 0) = 0 "
+        "GROUP BY m.make, m.model ORDER BY COUNT(*) DESC LIMIT 8").fetchall()
+    from .engines.catalog import camera_name
+    print("\nPhotos under 0.5 MP with a camera in their EXIF, by camera: total | in a group, another version "
+          "kept | in a group, kept")
+    for make, model, n, other, kept in rows:
+        print("  %-32s %6d | %6d | %6d" % (camera_name(make, model)[:32], n, other or 0, kept or 0))
+    if not rows:
+        print("  none")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="memento", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -119,6 +251,12 @@ def main(argv=None):
     p.add_argument("--no-browser", action="store_true", help="only print the URL")
     p.add_argument("--refresh", action="store_true", help="rebuild the catalog cache even if nothing changed")
     p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("duplicates", help="near-duplicate counts (numbers only, no paths), for tuning")
+    p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
+    p.add_argument("--radius", type=int, metavar="BITS",
+                   help="also count candidate pairs up to this dHash distance, by distance (slower)")
+    p.set_defaults(func=cmd_duplicates)
 
     args = ap.parse_args(argv)
     args.func(args)

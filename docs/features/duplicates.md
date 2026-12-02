@@ -1,17 +1,41 @@
 # Duplicates
 
-Milestone: M2.
+Milestone: M2 ([ADR 0011](../adr/0011-near-duplicates-from-dhash.md)).
 
 Identical copies are already one asset (same content hash), so memento only has to find the **near** duplicates:
 the same picture resized, recompressed or stripped of its metadata (WhatsApp, Facebook or e-mail exports, "web"
 versions). For each group it proposes the best version and merges the best metadata from all of them.
 
-- **Exact.** Same content hash: one asset with several instances. Nothing to decide, only to show where the copies are.
-- **Near.** Perceptual hashes (from archivero's thumbnails) within a small distance, confirmed by aspect ratio and,
-  when present, by capture date. Bursts and similar shots are kept apart unless the user groups them.
-- **Best version.** Highest resolution, then original camera format over re-encoded, then the most complete metadata,
-  then the oldest instance.
-- **Merged metadata.** The kept version can take the date from one copy and the GPS from another; each such merge is
-  an edit with its origin, so it can be undone.
+- **Exact.** Same content hash: one asset with several instances. Nothing to decide, only to show where the copies
+  are: the viewer lists every copy, and the Duplicates view counts them and the space they take.
+- **Near.** archivero's perceptual hashes (dHash, from the thumbnails) within 6 bits, confirmed by aspect ratio, by
+  the colours of the thumbnails (16 x 16 pixels), and, when both have one, by the same content date to the second.
+  Bursts are kept apart by their dates, and an undated copy never joins two groups with different dates.
+- **Best version.** A RAW original, then the highest resolution, then a camera original over a re-encoded file
+  (editing software in the Software tag), then the most complete metadata, then the larger file at the same
+  resolution, then the oldest copy. Each group says why its version was kept.
+- **Merged metadata.** The kept version can take the date from one version and the GPS from another; the
+  comparison view shows where each comes from. It is written at export (M3) as an edit with its origin, so it can
+  be undone.
+- **Your choice.** "Keep this one" keeps another version; "Not the same" takes a photo out of its group (bursts
+  without dates, look-alikes). Both are stored in `memento.db`, survive catalog rebuilds, and can be undone.
 
 The discarded versions are not deleted. They are left out of the export and listed for archivero's cleanup proposals.
+
+## What M2 ships
+
+- **Duplicates view** (tab next to the timeline): every group side by side, ordered by the space in the other
+  versions, by the number of versions or by date. One column per version: thumbnail (opens the viewer),
+  resolution, file, the date in the file and the timeline date, camera, software, GPS, identical copies, path and
+  dHash distance to the kept version; the better values stand out. Buttons: "Keep this one", "Not the same" and
+  "Undo my choice"; photos taken out of their group are listed at the bottom, each with "Undo".
+- **Timeline.** "Other version" badge on versions not kept, and the filter "Hide other versions" to see the
+  collection as the export will have it.
+- **Problems inbox.** "Near duplicates": the photos in a group.
+- **Viewer.** Says whether the photo is the kept version or another version, with a link to compare them.
+- **`memento duplicates`.** Counts only (groups, versions, megabytes, why the kept versions won, how much larger the
+  largest version is) and, with `--radius N`, how candidate pairs spread by dHash distance and pixel difference.
+  Nothing personal is printed, so the numbers can be shared to tune the thresholds.
+
+Not in M2: joining groups by hand (bursts the user wants as one), RAW + JPEG pairs as one asset
+([ADR 0005](../adr/0005-raw-with-jpeg.md)), and writing the merged metadata (export, M3).

@@ -10,7 +10,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 1                 # memento.db
+SCHEMA_VERSION = 2                 # memento.db (2: near duplicates and their decisions)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -54,6 +54,47 @@ CREATE INDEX IF NOT EXISTS idx_cat_asset_sources ON cat_asset_sources(source_id)
 CREATE TABLE IF NOT EXISTS cat_instance_sources (
     path      TEXT PRIMARY KEY,    -- media_instances.path
     source_id INTEGER NOT NULL
+);
+
+-- Near duplicates (engines/duplicates.py, ADR 0011). dup_candidates and dup_pairs are part of the catalog cache;
+-- dup_groups and dup_members are recomputed from them and from dup_decisions, the user's choices, which are kept.
+CREATE TABLE IF NOT EXISTS dup_candidates (
+    hash     TEXT PRIMARY KEY,
+    date     TEXT,                 -- content date, when plausible
+    raw      INTEGER,
+    pixels   INTEGER,
+    original INTEGER,              -- camera original: RAW, or camera make/model and no editing software
+    metadata INTEGER,              -- 0-3: content date, GPS, camera
+    size     INTEGER,
+    oldest   REAL                  -- earliest modification time of its copies
+);
+CREATE TABLE IF NOT EXISTS dup_pairs (
+    a        TEXT NOT NULL,
+    b        TEXT NOT NULL,
+    distance INTEGER,              -- dHash bits that differ
+    PRIMARY KEY (a, b)
+);
+CREATE TABLE IF NOT EXISTS dup_groups (
+    id       INTEGER PRIMARY KEY,
+    best     TEXT,                 -- the version kept
+    members  INTEGER,
+    saved    INTEGER,              -- bytes of the other versions
+    day      TEXT,
+    date     TEXT,                 -- timeline date of the kept version
+    distance INTEGER               -- largest dHash distance of a pair in the group
+);
+CREATE TABLE IF NOT EXISTS dup_members (
+    hash     TEXT PRIMARY KEY,
+    grp      INTEGER NOT NULL,
+    rank     INTEGER,              -- 0 = best
+    best     INTEGER,
+    reason   TEXT                  -- on the best: why it was chosen
+);
+CREATE INDEX IF NOT EXISTS idx_dup_members_grp ON dup_members(grp);
+CREATE TABLE IF NOT EXISTS dup_decisions (
+    hash       TEXT PRIMARY KEY,
+    action     TEXT NOT NULL CHECK (action IN ('keep', 'separate')),
+    decided_at REAL
 );
 """
 
@@ -155,6 +196,11 @@ def _open_main(db_path):
     elif int(v) > SCHEMA_VERSION:
         con.close()
         raise InventoryError("%s was created by a newer memento (schema %s)." % (db_path, v))
+    elif int(v) < SCHEMA_VERSION:
+        # Every change so far only adds tables (created above); the catalog rules version makes
+        # the cache rebuild itself.
+        set_meta(con, "schema_version", SCHEMA_VERSION)
+        con.commit()
     return con
 
 
