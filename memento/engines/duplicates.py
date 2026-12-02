@@ -378,7 +378,8 @@ def decide(con, h, action):
 
 SORTS = {"date": "g.date IS NULL, g.date, g.id",
          "saved": "g.saved DESC, g.id",
-         "versions": "g.members DESC, g.saved DESC, g.id"}
+         "versions": "g.members DESC, g.saved DESC, g.id",
+         "distance": "g.distance DESC, g.members DESC, g.id"}
 
 
 def summary(con):

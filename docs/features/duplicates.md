@@ -25,7 +25,8 @@ The discarded versions are not deleted. They are left out of the export and list
 ## What M2 ships
 
 - **Duplicates view** (tab next to the timeline): every group side by side, ordered by the space in the other
-  versions, by the number of versions or by date. One column per version: thumbnail (opens the viewer),
+  versions, by the number of versions, by date, or least alike first (largest dHash distance, to review the
+  doubtful ones). One column per version: thumbnail (opens the viewer),
   resolution, file, the date in the file and the timeline date, camera, software, GPS, identical copies, path and
   dHash distance to the kept version; the better values stand out. Buttons: "Keep this one", "Not the same" and
   "Undo my choice"; photos taken out of their group are listed at the bottom, each with "Undo".

@@ -221,6 +221,7 @@ def test_decisions_are_kept_and_undoable(client, library):
     assert g["best"] == h["original"] and g["count"] == 4
     assert client.post("/api/duplicates/%s/keep" % h["other"]).status_code == 404   # not a candidate
     assert client.get("/api/duplicates", params={"sort": "nope"}).status_code == 400
+    assert client.get("/api/duplicates", params={"sort": "distance"}).status_code == 200
 
 
 def test_stats_command(library, capsys):

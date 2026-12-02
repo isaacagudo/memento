@@ -87,6 +87,7 @@ export function Duplicates({ focus, onOpen, onChanged }: Props) {
             <option value="saved">Most space in other versions</option>
             <option value="versions">Most versions</option>
             <option value="date">By date</option>
+            <option value="distance">Least alike first</option>
           </select>
         </label>
       </header>

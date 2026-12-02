@@ -137,7 +137,7 @@ export interface DupSummary {
   max_distance: number;
 }
 
-export type DupSort = "date" | "saved" | "versions";
+export type DupSort = "date" | "saved" | "versions" | "distance";
 
 export interface RawTags {
   available: boolean;
