@@ -20,7 +20,7 @@ of a burst.
 
 ## Decision
 
-- **Candidates.** Photos and RAW files (not videos, not non-personal images) whose dHashes differ in at most
+- **Candidates.** Photos (not RAW files, not videos, not non-personal images) whose dHashes differ in at most
   6 bits. They are found through an index of the hash's four 16-bit blocks: two hashes within 6 bits differ in at
   most one bit in at least one block, so each block value is looked up with its 16 one-bit neighbours.
 - **Confirmation.** A candidate pair is the same picture only when:
@@ -32,8 +32,11 @@ of a burst.
   - a flat picture (fewer than 8 dHash bits set, or unset) also needs that matching date.
 - **Groups.** Confirmed pairs are joined closest first. Two groups are never joined if they hold different content
   dates, so an undated copy cannot chain the frames of a burst into one group.
-- **Best version**, in order: a RAW original (archivero records a RAW's embedded preview size, not its sensor
-  size, so resolution cannot rank it); the highest resolution; a camera original (camera make or model, and no
+- **RAW files are left out.** A RAW and the JPEG the camera saved with it are the same shot, not a copy saved
+  again: their dHashes match and so would their dates. They are paired as one asset
+  ([ADR 0005](0005-raw-with-jpeg.md)), so grouping them here would only rank a picture against its own
+  development.
+- **Best version**, in order: the highest resolution; a camera original (camera make or model, and no
   editing software in the Software tag) over a re-encoded file; the most complete metadata (content date, GPS,
   camera); the larger file at the same resolution (less compressed); the oldest copy by modification time.
 - **Merged metadata.** The kept version takes the date, GPS and camera of the first version that has them, in that

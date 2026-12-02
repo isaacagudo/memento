@@ -61,9 +61,8 @@ CREATE TABLE IF NOT EXISTS cat_instance_sources (
 CREATE TABLE IF NOT EXISTS dup_candidates (
     hash     TEXT PRIMARY KEY,
     date     TEXT,                 -- content date, when plausible
-    raw      INTEGER,
     pixels   INTEGER,
-    original INTEGER,              -- camera original: RAW, or camera make/model and no editing software
+    original INTEGER,              -- camera original: camera make/model and no editing software
     metadata INTEGER,              -- 0-3: content date, GPS, camera
     size     INTEGER,
     oldest   REAL,                 -- earliest modification time of its copies
@@ -186,14 +185,22 @@ def set_meta(con, key, value):
 
 # Cache tables whose columns changed during development: dropped and recreated when a column is missing (they hold
 # nothing but derived data; the catalog rules version makes the catalog rebuild them).
-CACHE_COLUMNS = {"dup_candidates": "names", "dup_groups": "same_name"}
+CACHE_TABLES = ("dup_candidates", "dup_pairs", "dup_groups", "dup_members")
+
+
+def _columns(con, table, schema="main"):
+    return [r[1] for r in con.execute("PRAGMA %s.table_info(%s)" % (schema, table))]
 
 
 def _drop_stale_cache(con):
-    for table, column in CACHE_COLUMNS.items():
-        cols = [r[1] for r in con.execute("PRAGMA main.table_info(%s)" % table)]
-        if cols and column not in cols:
+    """Cache tables with another layout than SCHEMA are dropped: the catalog rebuild fills them again."""
+    ref = sqlite3.connect(":memory:")
+    ref.executescript(SCHEMA)
+    for table in CACHE_TABLES:
+        cols = _columns(con, table)
+        if cols and cols != _columns(ref, table):
             con.execute("DROP TABLE main.%s" % table)
+    ref.close()
 
 
 def _open_main(db_path):

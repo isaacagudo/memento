@@ -14,8 +14,11 @@ same picture. They are found from archivero's 64-bit dHash, computed on each pic
    in two folders) is recorded, and the view can show those groups apart.
 3. **Groups.** Confirmed pairs are joined closest first; two groups are never joined when they hold different
    content dates, so an undated copy cannot chain two shots of a burst together.
-4. **Best version.** RAW original, then highest resolution, then camera original over re-encoded, then the most
-   complete metadata, then the larger file (less compressed), then the oldest copy.
+4. **Best version.** Highest resolution, then camera original over re-encoded, then the most complete metadata,
+   then the larger file (less compressed), then the oldest copy.
+
+RAW files are not candidates: a RAW and the JPEG the camera saved with it are one shot, not a copy saved again,
+and are paired as one asset (ADR 0005). Comparing them here would rank a picture against its own development.
 
 Candidates and their ranking are part of the catalog cache (rebuilt with it). The user's decisions (keep another
 version, or take a photo out of its group) live in ``dup_decisions`` and survive rebuilds; groups are recomputed
@@ -33,7 +36,6 @@ LOW_DETAIL_BITS = 8      # fewer than this many bits set (or unset): a flat pict
 PIXEL_TOLERANCE = 12     # mean difference (0-255) between two 16 x 16 colour reductions of the thumbnails
 LOOKS_ONLY_TOLERANCE = 12  # the same, for pairs that share neither a content date nor a file name
 SIGNATURE_PX = 16
-KINDS = ("image", "raw")
 
 # Software that re-encodes pictures. A photo whose Software tag names one of these is not a camera original.
 EDITORS = re.compile(
@@ -43,8 +45,7 @@ EDITORS = re.compile(
     r"corel|paintshop|ulead|arcsoft|zoner|faststone|nero|google|photos? editor|ps express", re.I)
 
 # The criteria of the best version, in order, as (key, reason shown to the user).
-CRITERIA = (("raw", "RAW original"),
-            ("pixels", "highest resolution"),
+CRITERIA = (("pixels", "highest resolution"),
             ("original", "camera original, not re-encoded"),
             ("metadata", "most complete metadata"),
             ("size", "largest file at the same resolution (less compressed)"),
@@ -151,9 +152,7 @@ def pixel_difference(a, b):
     return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 
 
-def camera_original(kind, make, model, software):
-    if kind == "raw":
-        return True
+def camera_original(make, model, software):
     if not (make or model):
         return False
     return not (software and EDITORS.search(software))
@@ -161,7 +160,7 @@ def camera_original(kind, make, model, software):
 
 def criteria(c):
     """The comparable values of a candidate, in CRITERIA order (higher is better)."""
-    return (int(c["raw"]), c["pixels"], int(c["original"]), c["metadata"], c["size"], -c["oldest"])
+    return (c["pixels"], int(c["original"]), c["metadata"], c["size"], -c["oldest"])
 
 
 def rank_order(cands):
@@ -245,7 +244,7 @@ def candidates(con, oldest, plausible, thumbs=None):
         names[h].add(stem(inner or path))
     rows = con.execute(
         "SELECT hash, kind, size, width, height, date_taken, gps_lat, gps_lon, make, model, software, dhash, "
-        "thumb FROM inv.media WHERE kind IN ('image', 'raw') AND dhash IS NOT NULL "
+        "thumb FROM inv.media WHERE kind = 'image' AND dhash IS NOT NULL "
         "AND COALESCE(nonpersonal, 0) = 0")
     for h, kind, size, w, hgt, taken, lat, lon, make, model, software, dh, thumb in rows:
         bits = parse_dhash(dh)
@@ -254,8 +253,7 @@ def candidates(con, oldest, plausible, thumbs=None):
         date = taken[:19] if taken and plausible(taken) else None
         has_gps = lat is not None and lon is not None and not (lat == 0 and lon == 0)
         out[h] = {"hash": h, "bits": bits, "low": low_detail(bits), "aspect": aspect(w, hgt), "date": date,
-                  "raw": kind == "raw", "pixels": (w or 0) * (hgt or 0),
-                  "original": camera_original(kind, make, model, software),
+                  "pixels": (w or 0) * (hgt or 0), "original": camera_original(make, model, software),
                   "metadata": int(bool(date)) + int(has_gps) + int(bool(make or model)),
                   "size": size or 0, "oldest": oldest.get(h) if oldest.get(h) is not None else float("inf"),
                   "thumb": os.path.join(thumbs, thumb) if thumbs and thumb else None,
@@ -305,8 +303,8 @@ def store(con, cands, pairs):
     con.execute("DELETE FROM main.dup_pairs")
     con.execute("DELETE FROM main.dup_candidates")
     used = sorted({h for a, b, _ in pairs for h in (a, b)})
-    con.executemany("INSERT INTO main.dup_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    [(h, cands[h]["date"], int(cands[h]["raw"]), cands[h]["pixels"], int(cands[h]["original"]),
+    con.executemany("INSERT INTO main.dup_candidates VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    [(h, cands[h]["date"], cands[h]["pixels"], int(cands[h]["original"]),
                       cands[h]["metadata"], cands[h]["size"],
                       None if cands[h]["oldest"] == float("inf") else cands[h]["oldest"],
                       "\n".join(sorted(cands[h].get("names", ())))) for h in used])
@@ -315,9 +313,9 @@ def store(con, cands, pairs):
 
 def _load(con):
     cands = {}
-    for h, date, raw, pixels, original, metadata, size, oldest, names in con.execute(
-            "SELECT hash, date, raw, pixels, original, metadata, size, oldest, names FROM main.dup_candidates"):
-        cands[h] = {"hash": h, "date": date, "raw": bool(raw), "pixels": pixels or 0, "original": bool(original),
+    for h, date, pixels, original, metadata, size, oldest, names in con.execute(
+            "SELECT hash, date, pixels, original, metadata, size, oldest, names FROM main.dup_candidates"):
+        cands[h] = {"hash": h, "date": date, "pixels": pixels or 0, "original": bool(original),
                     "metadata": metadata or 0, "size": size or 0,
                     "oldest": oldest if oldest is not None else float("inf"),
                     "names": frozenset(n for n in (names or "").split("\n") if n)}

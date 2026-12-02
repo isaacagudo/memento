@@ -11,7 +11,7 @@ versions). For each group it proposes the best version and merges the best metad
 - **Near.** archivero's perceptual hashes (dHash, from the thumbnails) within 6 bits, confirmed by aspect ratio, by
   the colours of the thumbnails (16 x 16 pixels), and, when both have one, by the same content date to the second.
   Bursts are kept apart by their dates, and an undated copy never joins two groups with different dates.
-- **Best version.** A RAW original, then the highest resolution, then a camera original over a re-encoded file
+- **Best version.** The highest resolution, then a camera original over a re-encoded file
   (editing software in the Software tag), then the most complete metadata, then the larger file at the same
   resolution, then the oldest copy. Each group says why its version was kept.
 - **Merged metadata.** The kept version can take the date from one version and the GPS from another; the
@@ -22,6 +22,8 @@ versions). For each group it proposes the best version and merges the best metad
 - **File names.** Copies of one picture often keep its file name (`IMG_1234` in two folders). Groups where a copy
   of every version shares a file name (folder, extension and case ignored) are marked "same file name", and the
   view can show them apart from the rest, which are the ones worth reviewing.
+- **RAW files** are not compared: a RAW and its camera JPEG are one shot, paired as one asset
+  ([ADR 0005](../adr/0005-raw-with-jpeg.md)), not two versions to choose between.
 
 The discarded versions are not deleted. They are left out of the export and listed for archivero's cleanup proposals.
 

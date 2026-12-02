@@ -43,7 +43,7 @@ def test_near_pairs_matches_brute_force():
 
 
 def cand(h, date=None, low=False, aspect=1.5, **kw):
-    c = {"hash": h, "date": date, "low": low, "aspect": aspect, "raw": False, "pixels": 100, "original": False,
+    c = {"hash": h, "date": date, "low": low, "aspect": aspect, "pixels": 100, "original": False,
          "metadata": 0, "size": 10, "oldest": 0.0, "names": frozenset()}
     c.update(kw)
     return c
@@ -70,18 +70,16 @@ def test_best_version_order_and_reason():
     full = cand("full", pixels=8_000_000, original=True, metadata=2, size=3_000_000, oldest=100.0)
     small = cand("small", pixels=300_000, original=True, metadata=2, size=90_000, oldest=50.0)
     edited = cand("edited", pixels=8_000_000, original=False, metadata=2, size=4_000_000, oldest=200.0)
-    raw = cand("raw", raw=True, pixels=2_000_000, original=True, metadata=2, size=9_000_000)
-    cands = {c["hash"]: c for c in (full, small, edited, raw)}
+    cands = {c["hash"]: c for c in (full, small, edited)}
     assert dup.choose(cands, ["small", "full"]) == (["full", "small"], "highest resolution")
     assert dup.choose(cands, ["edited", "full", "small"]) == (
         ["full", "edited", "small"], "camera original, not re-encoded")
-    assert dup.choose(cands, ["full", "raw"])[0][0] == "raw"
     assert dup.choose(cands, ["small", "full"], kept={"small"}) == (["small", "full"], dup.CHOSEN)
     twin = dict(full, hash="twin", oldest=10.0)
     assert dup.choose({"full": full, "twin": twin}, ["full", "twin"]) == (["twin", "full"], "oldest copy")
-    assert dup.camera_original("image", "Canon", "EOS", "Adobe Photoshop CS2 Windows") is False
-    assert dup.camera_original("image", "Canon", "EOS", "Firmware 1.0.3") is True
-    assert dup.camera_original("image", None, None, None) is False
+    assert dup.camera_original("Canon", "EOS", "Adobe Photoshop CS2 Windows") is False
+    assert dup.camera_original("Canon", "EOS", "Firmware 1.0.3") is True
+    assert dup.camera_original(None, None, None) is False
 
 
 # ---------------------------------------------------------------- a real inventory
@@ -136,6 +134,8 @@ def library(tmp_path_factory):
         # Unrelated pictures
         "other": jpeg(scene(2), "2006:05:01 12:00:00", CANON),
         "other_web": jpeg(scene(3, 640, 480)),
+        # The RAW saved with the original: one shot with it (ADR 0005), never a near duplicate
+        "raw": b"\x00\x00\x00\x18ftypcrx " + bytes(500) + jpeg(shot, taken, CANON) + bytes(300),
     }
     put(tree, "Fotos/2006/IMG_0001.JPG", files["original"])
     put(tree, "Fotos/2006 backup/IMG_0001.JPG", files["original"])           # an exact copy
@@ -145,6 +145,7 @@ def library(tmp_path_factory):
     put(tree, "Fotos/2006/IMG_0002.JPG", files["burst"])
     put(tree, "Fotos/2006/IMG_0003.JPG", files["other"])
     put(tree, "Web/otra.jpg", files["other_web"])
+    put(tree, "Fotos/2006/IMG_0001.CR3", files["raw"])
     inv = str(base / "inventory.db")
     cfg = config.load()
     con = open_db(inv)
@@ -175,6 +176,7 @@ def test_groups_and_best_version(client, library):
     g = client.get("/api/duplicates").json()["items"][0]
     order = [m["hash"] for m in g["members"]]
     assert order[0] == h["original"]
+    assert h["raw"] not in order
     assert set(order) == {h["original"], h["edited"], h["whatsapp"], h["reduced"]}   # not the burst
     assert order.index(h["edited"]) == 1                     # same size as the original, but re-encoded
     best = g["members"][0]
@@ -243,10 +245,13 @@ def test_stale_cache_tables_are_rebuilt(tmp_path):
     db = str(tmp_path / "old.db")
     con = sqlite3.connect(db)
     con.execute("CREATE TABLE dup_groups (id INTEGER PRIMARY KEY, best TEXT)")  # an older layout
+    con.execute("CREATE TABLE dup_candidates (hash TEXT PRIMARY KEY, date TEXT, raw INTEGER, pixels INTEGER, "
+                "original INTEGER, metadata INTEGER, size INTEGER, oldest REAL, names TEXT)")  # one column more
     con.commit()
     con.close()
     con = mdb._open_main(db)
     assert "same_name" in [r[1] for r in con.execute("PRAGMA table_info(dup_groups)")]
+    assert "raw" not in [r[1] for r in con.execute("PRAGMA table_info(dup_candidates)")]
     con.close()
 
 
