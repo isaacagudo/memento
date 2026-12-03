@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { api, AssetDetail, Filters, originalUrl, previewUrl, RawTags, thumbUrl } from "./api";
-import { bytes, DATE_SOURCES, dateLabel, duration, timestamp } from "./format";
+import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, timestamp } from "./format";
 
 interface Props {
   hash: string;
@@ -94,7 +94,9 @@ function Details({ a }: { a: AssetDetail }) {
     <>
       <h2 className="vdate">{dateLabel(a.date, a.date_source)}</h2>
       <p className="muted small">
-        {a.date ? `Placed by ${DATE_SOURCES[a.date_source ?? ""] ?? a.date_source}` : "No date in the content or in any file name"}
+        {a.date
+          ? `Placed by ${PLACED_BY[a.date_source ?? ""] ?? DATE_SOURCES[a.date_source ?? ""] ?? a.date_source}`
+          : "No date in the content, in any file name or in a usable modification date"}
       </p>
       {flags.map((f) => (
         <p key={f} className="flag">

@@ -22,9 +22,9 @@ CREATE TABLE IF NOT EXISTS cat_assets (
     hash        TEXT PRIMARY KEY,  -- archivero media.hash (BLAKE2b-160)
     kind        TEXT,              -- image | raw | video
     status      TEXT,              -- ok | partial | error (archivero)
-    date        TEXT,              -- timeline date 'YYYY-MM-DD HH:MM:SS' (ADR 0008), NULL: no date
+    date        TEXT,              -- timeline date 'YYYY-MM-DD HH:MM:SS' (ADR 0008, 0010), NULL: no date
     day         TEXT,              -- 'YYYY-MM-DD' of date
-    date_source TEXT,              -- exif_original | ... | quicktime | video_utc | filename
+    date_source TEXT,              -- exif_original | ... | quicktime | video_utc | filename | mtime
     suspicious  INTEGER DEFAULT 0, -- content date looks like a placeholder or is impossible
     width       INTEGER,
     height      INTEGER,
