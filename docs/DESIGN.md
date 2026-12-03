@@ -120,6 +120,7 @@ tree), `scripts/` (`demo_library.py`, a demo collection), `docs/`.
 | Near duplicates and best version | [features/duplicates.md](features/duplicates.md) |
 | User interface: timeline, viewer, inbox, fixers, map | [features/interface.md](features/interface.md) |
 | Writing metadata and exporting | [features/export.md](features/export.md) |
+| Photo analysis: weak photos, subjects, similar pictures (optional, local CLIP) | [features/vision.md](features/vision.md) |
 
 ## Privacy and performance
 
@@ -128,6 +129,8 @@ tree), `scripts/` (`demo_library.py`, a demo collection), `docs/`.
 - Exports keep GPS only where the user decided to; a "strip GPS" option exists per export.
 - Location services are off by default; when enabled, only a small copy without metadata is sent, with faces
   blurred locally first ([ADR 0006](adr/0006-location-plugins.md)).
+- Photo analysis runs on local model files; the optional model worker listens only on a private interface with a
+  token, and only thumbnails travel to it ([ADR 0012](adr/0012-local-photo-analysis-with-clip.md)).
 - The interface stays responsive with 100,000+ pictures: the timeline is virtualized and the API pages by date range.
 - Thumbnails come from archivero's cache; 1,600 px previews are rendered on first view and cached.
 - Videos are streamed with HTTP range requests; ExifTool runs as one persistent process (`-stay_open`).
@@ -149,6 +152,9 @@ before any fix is possible.
 5. **M4 — Places:** events and scenes, geotagging from siblings, GPX import, map view, time zones from location;
    the plugin interface and the first location services, with face blurring.
 6. **M5 — Polish:** desktop wrapper (pywebview), Windows support, translations.
+7. **M6 — Photo analysis** (optional extra, independent of M2–M5): weak-photo queue, subject filters and similar
+   pictures from CLIP embeddings, with an optional model worker on a faster machine
+   ([features/vision.md](features/vision.md), [ADR 0012](adr/0012-local-photo-analysis-with-clip.md)).
 
 ## Open questions
 

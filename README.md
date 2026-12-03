@@ -123,6 +123,7 @@ flowchart LR
 | M3 | Date fixer with preview and undo, camera offsets, export with tags, checked against Synology Photos | |
 | M4 | Events, places, GPX, map, location plugins with face blurring | |
 | M5 | Desktop wrapper, Windows, translations | |
+| M6 | Optional photo analysis: weak photos, subjects, similar pictures (local CLIP, optional model worker) | |
 
 Details in [`docs/DESIGN.md`](docs/DESIGN.md#milestones).
 
@@ -131,7 +132,7 @@ Details in [`docs/DESIGN.md`](docs/DESIGN.md#milestones).
 | Document | What it covers |
 |---|---|
 | [docs/DESIGN.md](docs/DESIGN.md) | Overview: goals, principles, data model, architecture, local API, milestones |
-| [docs/features/](docs/features/) | One file per feature: dates, places, duplicates, interface, export |
+| [docs/features/](docs/features/) | One file per feature: dates, places, duplicates, interface, export, photo analysis |
 | [docs/adr/](docs/adr/) | Architecture decision records: what was decided and why |
 
 ## 🤝 Contributing

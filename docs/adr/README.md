@@ -17,6 +17,8 @@ changes; a new record supersedes it and the old one's status points to the new o
 | [0009](0009-catalog-cache-and-local-server.md) | A catalog cache in memento.db, served by a local token-protected server | Accepted |
 | [0010](0010-approximate-date-from-modification-time.md) | Approximate timeline date from the modification time, skipping copy days | Accepted |
 | [0011](0011-near-duplicates-from-dhash.md) | Near duplicates from archivero's dHash, confirmed by date and pixels; best version by quality | Accepted |
+| [0012](0012-local-photo-analysis-with-clip.md) | Local photo analysis with CLIP, served by an optional model worker | Accepted |
+
 
 Decisions about the media index and non-personal images live in
 [archivero's ADRs](https://github.com/isaacagudo/archivero/tree/main/docs/adr).
