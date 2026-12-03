@@ -331,6 +331,14 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
                             content_disposition_type="attachment" if download else "inline",
                             headers={"Cache-Control": "private, max-age=86400"})
 
+    @app.post("/api/restorations/{job_id}/stop")
+    def restoration_stop(job_id: int):
+        """Ask the run in progress to stop (at the next tile or face; a model still loading finishes first)."""
+        try:
+            return {"progress": restorations.stop_run(store.con(), job_id)}
+        except LookupError as err:
+            raise HTTPException(409, str(err))
+
     @app.delete("/api/restorations/{job_id}")
     def restoration_delete(job_id: int):
         """Cancel a queued run, or delete a finished or failed one and its picture (only memento's own copy; the

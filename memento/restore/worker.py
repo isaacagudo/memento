@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from .. import __version__
-from .engine import Options, OptionsError
+from .engine import Cancelled, Options, OptionsError
 
 MAX_BODY = 64 * 1024 * 1024
 
@@ -36,6 +36,16 @@ def create_worker_app(runner, token):
         out["version"] = __version__
         return out
 
+    @app.get("/progress")
+    def progress():
+        """The run in progress: stage, steps done and in all, seconds, estimated seconds left; null when idle."""
+        return {"progress": runner.progress()}
+
+    @app.post("/cancel")
+    def cancel():
+        """Stop the run in progress at the next tile or face (a model still loading finishes loading first)."""
+        return {"stopping": runner.cancel()}
+
     @app.post("/restore")
     async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0"):
         try:
@@ -53,6 +63,8 @@ def create_worker_app(runner, token):
             data, info = await run_in_threadpool(runner.run, body, opts)
         except OptionsError as err:
             raise HTTPException(400, str(err))
+        except Cancelled:
+            raise HTTPException(409, "stopped")
         except Exception as err:  # noqa: BLE001  model errors are reported to memento, which records them
             raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
         return Response(data, media_type="image/jpeg", headers={"X-Memento-Info": json.dumps(info)})

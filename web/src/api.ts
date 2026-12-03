@@ -177,7 +177,7 @@ export interface RestoreJob {
   model: string | null;
   scale: number;
   faces: boolean;
-  status: "queued" | "running" | "done" | "failed";
+  status: "queued" | "running" | "done" | "failed" | "stopped";
   error: string | null;
   created: number;
   finished: number | null;
@@ -187,6 +187,20 @@ export interface RestoreJob {
   height: number | null;
   runner: string | null;
   rotation: number; // quarter turns the original was given before the run (ADR 0014)
+  progress?: RestoreProgress | null; // while running
+  note?: string; // queued: why it has not started
+}
+
+export interface RestoreProgress {
+  stage: string;
+  done?: number;
+  total?: number;
+  percent?: number | null;
+  elapsed?: number;
+  eta?: number | null;
+  stopping?: boolean;
+  unreachable?: boolean;
+  note?: string;
 }
 
 export interface Filters {
@@ -281,6 +295,8 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ turns }),
     }).then((r) => r.rotation),
+  stopRestoration: (id: number) =>
+    get<{ progress: RestoreProgress }>(`/api/restorations/${id}/stop`, undefined, { method: "POST" }),
   deleteRestoration: (id: number) => get<{ deleted: number }>(`/api/restorations/${id}`, undefined, { method: "DELETE" }),
 };
 

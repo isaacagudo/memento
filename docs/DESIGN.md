@@ -109,8 +109,8 @@ it. Every list takes the same filters: `kind`, `camera`, `source`, `only` (an in
 `/api/duplicates/of/<hash>`, `/api/duplicates/separated`, and the first writes, to `memento.db` only:
 `POST /api/duplicates/<hash>/keep`, `POST /api/duplicates/<hash>/separate`, `DELETE /api/duplicates/<hash>/decision`.
 Restoration (M7) adds `/api/restore`, `/api/assets/<hash>/restorations` (`GET`, `POST`) and
-`/api/restorations/<id>/image` (`GET`) and `/api/restorations/<id>` (`DELETE`: cancels a queued run or deletes a
-finished one), and the `restored` queue. Rotation adds `PUT /api/assets/<hash>/rotation` (`{"turns": 0-3}`) and
+`/api/restorations/<id>/image` (`GET`), `/api/restorations/<id>` (`DELETE`: cancels a queued run or deletes a
+finished one), `/api/restorations/<id>/stop` (`POST`), and the `restored` queue. Rotation adds `PUT /api/assets/<hash>/rotation` (`{"turns": 0-3}`) and
 `?r=` on `/thumb` and `/preview` ([ADR 0014](adr/0014-rotation-stored-as-a-decision.md)).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,

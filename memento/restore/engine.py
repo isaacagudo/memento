@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import threading
 import time
@@ -28,8 +29,85 @@ PROVIDERS = {
 }
 
 
+log = logging.getLogger("memento.restore")
+
+
 class OptionsError(ValueError):
     """The requested combination of model, scale and faces is not valid."""
+
+
+class Cancelled(Exception):
+    """The run was stopped on request."""
+
+
+class Progress:
+    """Where a run is (stage, steps done), for the viewer and the log; also carries the request to stop it.
+
+    A stop is honoured between tiles and between faces, and interrupts the model call in progress
+    (ONNX Runtime's RunOptions.terminate). Loading a model (CoreML compiles it the first time) cannot be interrupted:
+    the run stops as soon as the model is ready.
+    """
+
+    LOG_EVERY = 10          # percent
+
+    def __init__(self, label=""):
+        self.label = label
+        self.started = time.time()
+        self.stage, self.done, self.total = "starting", 0, 0
+        self.stage_started = self.started
+        self.cancelled = False
+        self._logged = -1
+        self._run_options = []
+
+    def run_options(self):
+        """RunOptions for one model call, terminated if a stop arrives meanwhile."""
+        try:
+            import onnxruntime as ort
+        except ImportError:
+            return None
+        ro = ort.RunOptions()
+        if self.cancelled:
+            ro.terminate = True
+        self._run_options.append(ro)
+        return ro
+
+    def set(self, stage, done=0, total=0):
+        if stage != self.stage:
+            self.stage_started = time.time()
+            self._logged = -1
+        self.stage, self.done, self.total = stage, done, total
+        self.check()
+        if total:
+            pct = int(100 * done / total)
+            if pct // self.LOG_EVERY != self._logged // self.LOG_EVERY or done == total:
+                self._logged = pct
+                eta = self.eta()
+                log.info("%s%s: %d/%d (%d%%), %.1f s%s", self.label and self.label + " ", stage, done, total, pct,
+                         time.time() - self.stage_started, ", about %.0f s left" % eta if eta is not None else "")
+            else:
+                log.debug("%s: %d/%d", stage, done, total)
+
+    def eta(self):
+        if not self.total or not self.done:
+            return None
+        spent = time.time() - self.stage_started
+        return spent / self.done * (self.total - self.done)
+
+    def check(self):
+        if self.cancelled:
+            raise Cancelled("stopped")
+
+    def cancel(self):
+        self.cancelled = True
+        for ro in self._run_options:
+            ro.terminate = True
+
+    def snapshot(self):
+        eta = self.eta()
+        return {"stage": self.stage, "done": self.done, "total": self.total,
+                "percent": round(100 * self.done / self.total) if self.total else None,
+                "elapsed": round(time.time() - self.started, 1), "eta": round(eta) if eta is not None else None,
+                "stopping": self.cancelled}
 
 
 @dataclass(frozen=True)
@@ -98,12 +176,19 @@ class Backend:
             os.makedirs(self.cache_dir, exist_ok=True)
             name, conf = providers[0]
             providers = [(name, dict(conf, ModelCacheDirectory=self.cache_dir))] + providers[1:]
+        t = time.perf_counter()
+        log.info("loading %s on %s%s", os.path.basename(path), provider,
+                 " (CoreML compiles it the first time: this can take minutes)" if provider == "coreml" else "")
         try:
-            return ort.InferenceSession(path, sess_options=opts, providers=providers)
-        except Exception:  # noqa: BLE001  CoreML or CUDA refused the model: the CPU always works
+            s = ort.InferenceSession(path, sess_options=opts, providers=providers)
+        except Exception as err:  # noqa: BLE001  CoreML or CUDA refused the model: the CPU always works
             if provider == "cpu":
                 raise
-            return ort.InferenceSession(path, sess_options=opts, providers=PROVIDERS["cpu"])
+            log.warning("%s refused %s (%s); using the CPU", provider, os.path.basename(path), err)
+            s = ort.InferenceSession(path, sess_options=opts, providers=PROVIDERS["cpu"])
+        log.info("loaded %s in %.1f s, providers: %s", os.path.basename(path), time.perf_counter() - t,
+                 ", ".join(s.get_providers()))
+        return s
 
 
 class Upscaler:
@@ -119,14 +204,23 @@ class Upscaler:
         self.scale = int(out.shape[2]) // self.tile
         self.overlap = min(overlap, self.tile // 4)
 
-    def __call__(self, rgb):
+    def __call__(self, rgb, progress=None):
         import numpy as np
 
         h, w = rgb.shape[:2]
         ph, pw = max(0, self.tile - h), max(0, self.tile - w)   # smaller than one tile: pad, then crop
         if ph or pw:
             rgb = np.pad(rgb, ((0, ph), (0, pw), (0, 0)), mode="reflect")
-        out = self._tiled(rgb, lambda x: self.sess.run(None, {self.name: x})[0], self.scale, self.tile, self.overlap)
+
+        def infer(x):
+            try:
+                return self.sess.run(None, {self.name: x}, progress.run_options() if progress else None)[0]
+            except Exception:
+                if progress:
+                    progress.check()   # a stop that interrupted the call
+                raise
+        on_tile = (lambda done, total: progress.set("enlarging", done, total)) if progress else None
+        out = self._tiled(rgb, infer, self.scale, self.tile, self.overlap, on_tile=on_tile)
         return out[: h * self.scale, : w * self.scale]
 
 
@@ -159,20 +253,29 @@ class FaceRestorer:
         _, faces = det.detect(cv2.cvtColor(small, cv2.COLOR_RGB2BGR))
         return [] if faces is None else [(f[4:14].reshape(5, 2) / s, float(f[2]) / s) for f in faces]
 
-    def __call__(self, rgb, enlarged=1.0):
+    def __call__(self, rgb, enlarged=1.0, progress=None):
         """Restore the faces of rgb; 'enlarged' converts min_face from original pixels to rgb's pixels."""
         cv2, np = self.cv2, self.np
         h, w = rgb.shape[:2]
         out, n = rgb.astype(np.float32), 0
-        for points, width in self.detect(rgb):
-            if width < self.min_face * enlarged:
-                continue   # too small to hold real detail: the model would invent the face
+        found = self.detect(rgb)
+        big = [f for f in found if f[1] >= self.min_face * enlarged]   # smaller: the model would invent the face
+        log.info("faces: %d found, %d large enough to restore", len(found), len(big))
+        for i, (points, width) in enumerate(big):
+            if progress:
+                progress.set("faces", i, len(big))
             M, _ = cv2.estimateAffinePartial2D(points.astype(np.float32), self.template, method=cv2.LMEDS)
             if M is None:
                 continue
             crop = cv2.warpAffine(rgb, M, (512, 512), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
             x = np.ascontiguousarray((crop.astype(np.float32) / 255).transpose(2, 0, 1)[None])
-            face = np.clip(self.sess.run(None, {self.name: x})[0][0].transpose(1, 2, 0) * 255, 0, 255)
+            try:
+                y = self.sess.run(None, {self.name: x}, progress.run_options() if progress else None)[0]
+            except Exception:
+                if progress:
+                    progress.check()
+                raise
+            face = np.clip(y[0].transpose(1, 2, 0) * 255, 0, 255)
             inv = cv2.invertAffineTransform(M)
             back = cv2.warpAffine(face, inv, (w, h), flags=cv2.INTER_LANCZOS4)
             mask = cv2.warpAffine(self.mask, inv, (w, h))
@@ -181,6 +284,8 @@ class FaceRestorer:
             mask = cv2.GaussianBlur(mask, (2 * e + 1, 2 * e + 1), 0)[..., None]
             out = out * (1 - mask) + back * mask
             n += 1
+        if progress and big:
+            progress.set("faces", len(big), len(big))
         return np.clip(out + 0.5, 0, 255).astype(np.uint8), n
 
 
@@ -200,24 +305,31 @@ class Restorer:
                                                                     MODELS[model_id].accelerate)
             return s
 
-    def __call__(self, im, opts: Options):
-        """PIL image in, (PIL image, number of faces restored) out."""
+    def __call__(self, im, opts: Options, progress=None):
+        """PIL image in, (PIL image, number of faces restored) out. 'progress' (Progress) follows and stops it."""
         import numpy as np
         from PIL import Image
 
         opts.validate()
+        progress = progress or Progress()
         im = im.convert("RGB")
         w, h = im.size
         check_size(w, h, opts)
         rgb = np.asarray(im)
         if opts.model:
-            rgb = Upscaler(self._session(opts.model))(rgb)
+            progress.set("loading model")
+            sess = self._session(opts.model)
+            progress.check()
+            rgb = Upscaler(sess)(rgb, progress)
             if rgb.shape[1] != w * opts.scale:
                 rgb = np.asarray(Image.fromarray(rgb).resize((w * opts.scale, h * opts.scale), Image.LANCZOS))
         n = 0
         if opts.faces:
+            progress.set("loading face model")
             fr = FaceRestorer(self._session(FACE_MODEL), self.models.path(DETECTOR))
-            rgb, n = fr(rgb, enlarged=opts.scale)
+            progress.set("finding faces")
+            rgb, n = fr(rgb, enlarged=opts.scale, progress=progress)
+        progress.set("saving")
         return Image.fromarray(rgb), n
 
 
@@ -235,24 +347,59 @@ def decode(data):
     return im
 
 
+def describe_options(opts):
+    return "%s%s%s" % (opts.model or "faces only", " x%d" % opts.scale if opts.model else "",
+                       " + faces" if opts.faces and opts.model else "")
+
+
 class LocalRunner:
-    """Restores in this process. Both runners take PNG bytes and return (JPEG bytes, info)."""
+    """Restores in this process, one picture at a time. Both runners take PNG bytes and return (JPEG bytes, info),
+    report the run in progress (progress()) and can stop it (cancel())."""
 
     def __init__(self, restorer, where="this computer"):
         self.restorer, self.where = restorer, where
+        self._busy = threading.Lock()
+        self.current = None
 
     def describe(self):
         return {"where": self.where, "provider": self.restorer.backend.provider,
                 "models": self.restorer.models.available()}
 
+    def progress(self):
+        p = self.current
+        return p.snapshot() if p else None
+
+    def cancel(self):
+        p = self.current
+        if p is None:
+            return False
+        log.info("stop requested (%s)", p.stage)
+        p.cancel()
+        return True
+
     def run(self, png, opts: Options):
-        t = time.perf_counter()
-        out, n = self.restorer(decode(png), opts)
-        buf = io.BytesIO()
-        out.save(buf, "JPEG", quality=JPEG_QUALITY)
-        info = {"seconds": round(time.perf_counter() - t, 2), "faces": n, "width": out.width,
-                "height": out.height, "options": asdict(opts)}
-        return buf.getvalue(), info
+        with self._busy:
+            t = time.perf_counter()
+            im = decode(png)
+            label = "%dx%d %s" % (im.width, im.height, describe_options(opts))
+            self.current = progress = Progress(label)
+            log.info("restore %s: started", label)
+            try:
+                out, n = self.restorer(im, opts, progress)
+                buf = io.BytesIO()
+                out.save(buf, "JPEG", quality=JPEG_QUALITY)
+            except Cancelled:
+                log.info("restore %s: stopped after %.1f s", label, time.perf_counter() - t)
+                raise
+            except Exception:
+                log.exception("restore %s: failed", label)
+                raise
+            finally:
+                self.current = None
+            info = {"seconds": round(time.perf_counter() - t, 2), "faces": n, "width": out.width,
+                    "height": out.height, "options": asdict(opts)}
+            log.info("restore %s: done in %.1f s, %dx%d", label, info["seconds"], out.width, out.height)
+            return buf.getvalue(), info
 
 
 class WorkerError(Exception):
@@ -274,7 +421,7 @@ class WorkerClient:
         q = "?" + urllib.parse.urlencode(params) if params else ""
         req = urllib.request.Request(self.url + path + q, data=data, method="POST" if data is not None else "GET")
         req.add_header("Authorization", "Bearer " + self.token)
-        if data is not None:
+        if data:
             req.add_header("Content-Type", "image/png")
         try:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
@@ -284,9 +431,19 @@ class WorkerClient:
                 detail = json.loads(err.read()).get("detail", err.reason)
             except Exception:  # noqa: BLE001
                 detail = err.reason
+            if err.code == 409 and path == "/restore":
+                raise Cancelled(detail)
             raise WorkerError("worker: %s" % detail)
         except (urllib.error.URLError, OSError) as err:
             raise WorkerError("cannot reach the worker at %s (%s)" % (self.url, getattr(err, "reason", err)))
+
+    def ready(self):
+        """None when the worker answers, else why not (memento then keeps its runs queued)."""
+        try:
+            self._request("/health", timeout=5)
+            return None
+        except WorkerError as err:
+            return str(err)
 
     def describe(self):
         try:
@@ -297,6 +454,20 @@ class WorkerClient:
         out["where"] = self.where
         return out
 
+    def progress(self):
+        try:
+            body, _ = self._request("/progress", timeout=5)
+            return json.loads(body).get("progress")
+        except (WorkerError, ValueError) as err:
+            return {"stage": "no answer from the worker (%s)" % err, "unreachable": True}
+
+    def cancel(self):
+        body, _ = self._request("/cancel", data=b"", timeout=10)
+        return bool(json.loads(body).get("stopping"))
+
     def run(self, png, opts: Options):
+        t = time.perf_counter()
+        log.info("sending %.1f MB to %s: %s", len(png) / 1e6, self.url, describe_options(opts))
         body, headers = self._request("/restore", data=png, params=opts.to_params())
+        log.info("worker answered in %.1f s", time.perf_counter() - t)
         return body, json.loads(headers.get("X-Memento-Info") or "{}")

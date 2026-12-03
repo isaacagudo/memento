@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS res_jobs (
     model    TEXT,                 -- super-resolution model id, NULL: faces only
     scale    INTEGER NOT NULL,     -- final size against the original: 1, 2 or 4
     faces    INTEGER NOT NULL,     -- 1: faces restored too
-    status   TEXT NOT NULL,        -- queued | running | done | failed
+    status   TEXT NOT NULL,        -- queued | running | done | failed | stopped
     error    TEXT,
     created  REAL NOT NULL,
     finished REAL,
