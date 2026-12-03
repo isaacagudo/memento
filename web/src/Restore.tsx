@@ -88,6 +88,18 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount 
   }, [hash, busy]);
 
   const done = jobs.filter((j) => j.status === "done").length;
+  const finished = useRef(-1);
+  useEffect(() => {
+    // a run that finishes changes the time estimates: ask again (not on the first load)
+    if (loaded.current === hash && finished.current >= 0 && done > finished.current) {
+      statusCache = null;
+      restoreStatus().then(setStatus, () => undefined);
+    }
+    if (loaded.current === hash) finished.current = done;
+  }, [hash, done]);
+  useEffect(() => {
+    finished.current = -1;
+  }, [hash]);
   useEffect(() => {
     if (loaded.current === hash) onCount(done);
   }, [hash, done, onCount]);
@@ -98,6 +110,8 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount 
   const mp = width && height ? (width * height) / 1e6 : 0;
   const tooLarge = !!status && model !== "" && mp > status.max_megapixels;
   const maxScale = model === "" ? 1 : (models.find((m) => m.id === model)?.scale ?? 4);
+  const speed = model ? status?.seconds_per_megapixel?.[model] : undefined;
+  const estimate = speed && mp ? speed * mp : null;
 
   useEffect(() => {
     if (model === "") {
@@ -183,6 +197,13 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount 
             <button className="run" onClick={run} disabled={busy || tooLarge || (sr.length === 0 && !faceModel?.available)}>
               Run
             </button>
+            {estimate != null && !tooLarge && (
+              <p className="muted small">
+                Enlarging this photo: about{" "}
+                {estimate < 90 ? `${Math.max(1, Math.round(estimate))} s` : `${Math.round(estimate / 60)} min`}, from your
+                earlier runs of this model{faces ? ", plus the faces" : ""}.
+              </p>
+            )}
             {tooLarge && (
               <p className="muted small">
                 {mp.toFixed(1)} MP is above {status.max_megapixels} MP: large photos do not need enlarging.

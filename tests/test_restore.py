@@ -241,6 +241,10 @@ def test_restore_runs_from_the_viewer(inventory, restore_client):
     dl = c.get("/api/restorations/%d/image?download=true" % job["id"])
     assert "attachment" in dl.headers["content-disposition"]
     assert runner.calls[-1] == Options("general-x4v3", 2, True)
+    assert c.get("/api/restore").json()["seconds_per_megapixel"] == {}         # runs with faces are left out
+    c.post("/api/assets/%s/restorations" % h, json={"model": "general-x4v3", "scale": 2})
+    _wait(c, h, 2)
+    assert c.get("/api/restore").json()["seconds_per_megapixel"]["general-x4v3"] == pytest.approx(0.01 / 0.48)
 
     # a picture found only inside a zip is streamed out of it
     hz = blake(files["zipped"])
@@ -249,7 +253,8 @@ def test_restore_runs_from_the_viewer(inventory, restore_client):
 
     assert c.delete("/api/restorations/%d" % job["id"]).json() == {"deleted": job["id"]}
     assert c.get("/api/restorations/%d/image" % job["id"]).status_code == 404
-    assert c.get("/api/assets/%s/restorations" % h).json()["items"] == []
+    left = [i["id"] for i in c.get("/api/assets/%s/restorations" % h).json()["items"]]
+    assert len(left) == 1 and job["id"] not in left
     assert snapshot(tree) == before                         # the backups were only read
 
 

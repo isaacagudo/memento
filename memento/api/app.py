@@ -299,6 +299,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
             present = dict(present, **{restore_models.FACE_MODEL: False})   # faces need the detector too
         out["models"] = [dict(m, available=bool(present.get(m["id"]))) for m in restore_models.describe()]
         out["max_megapixels"] = MAX_SR_MEGAPIXELS
+        out["seconds_per_megapixel"] = restorations.speeds(store.con())
         return out
 
     @app.get("/api/assets/{h}/restorations")

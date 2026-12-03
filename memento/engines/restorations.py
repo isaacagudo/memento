@@ -84,6 +84,19 @@ class Restorations:
                 job["note"] = "waiting: %s" % self._waiting
         return out
 
+    def speeds(self, con, recent=5):
+        """Seconds per input megapixel of each model, the median of its last finished runs without faces: the
+        viewer turns it into an estimate before a run."""
+        out = {}
+        rows = con.execute("SELECT model, seconds, width, height, scale FROM res_jobs WHERE status = 'done' "
+                           "AND model IS NOT NULL AND faces = 0 AND seconds > 0 AND width > 0 AND height > 0 "
+                           "ORDER BY id DESC").fetchall()
+        for model, seconds, w, h, scale in rows:
+            per = out.setdefault(model, [])
+            if len(per) < recent:
+                per.append(seconds / max(w * h / (scale * scale) / 1e6, 0.01))
+        return {m: sorted(v)[len(v) // 2] for m, v in out.items()}
+
     def progress(self, job_id):
         """Where the run in progress is (from the runner), or a short note before it reaches the runner."""
         if job_id != self._running:

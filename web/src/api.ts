@@ -163,6 +163,7 @@ export interface RestoreModel {
 }
 
 export interface RestoreStatus {
+  seconds_per_megapixel?: Record<string, number>; // from earlier runs without faces
   available: boolean;
   reason?: string;
   where?: string;

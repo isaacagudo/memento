@@ -78,12 +78,16 @@ start when it is back; memento asks again every 10 s. A run cut short because th
 Either needs `pip install 'memento-photos[restore]'` (ONNX Runtime, NumPy, OpenCV) on the machine that runs the
 models. Both print each run on the terminal: the model loaded and the providers it really got (CoreML or CPU), how
 long loading took, the progress every 10 % with the time left, the faces found and the total; `--log-level debug`
-prints every tile. Ctrl+C on the worker stops the run in progress and quits; a second Ctrl+C quits at once. CoreML compiles each model on first use (minutes for the large ones) and caches it in
-`~/.cache/memento/coreml`; if CoreML refuses a model, the CPU runs it.
+prints every tile. Ctrl+C on the worker stops the run in progress and quits; a second Ctrl+C quits at once.
+
+CoreML compiles each model on first use (minutes for the large ones) and caches it in `~/.cache/memento/coreml`; if CoreML refuses a model, the CPU runs it. SwinIR-L always runs on the CPU: CoreML
+splits it into about 160 partitions, and a first run on an M1 Pro had not finished after 14 minutes, against about 7
+minutes per input megapixel on its CPU.
 
 Speed on 2–4 cloud CPU cores for a 640 × 480 photo: general v3 about 3 s, Real-ESRGAN x4plus about 60–75 s,
 SwinIR-L about 3 minutes, CodeFormer about 4 s per face. On an Apple M1 Pro with CoreML, Real-ESRGAN x4plus took
-about 20 s per input megapixel.
+about 20 s per input megapixel. The panel estimates the time of a run from the median seconds per input megapixel
+of the last runs of that model without faces (`seconds_per_megapixel` in `GET /api/restore`).
 
 ## Commands
 
