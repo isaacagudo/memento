@@ -46,5 +46,14 @@ The first version only reads ([ADR 0008](../adr/0008-timeline-date-before-date-f
 
 Not in M1: selections, batches and every view that changes something.
 
+## What M2 adds
+
+- **Duplicates view**, a tab next to the timeline: each group of near duplicates side by side, the version kept
+  and why, the merged metadata, and the buttons to keep another version or take a photo out of its group
+  ([features/duplicates.md](duplicates.md#what-m2-ships), [ADR 0011](../adr/0011-near-duplicates-from-dhash.md)).
+  The view is in the URL too (`#view=duplicates`, `&group=<hash>` to show one group first).
+- **Timeline:** an "other version" badge, and the filter "Hide other versions". **Inbox:** "Near duplicates".
+  **Viewer:** whether this is the kept version, with a link to compare.
+
 Selections work everywhere: click, shift-click a range, or lasso a day or an event on the timeline. Every action on a
 selection becomes one batch that can be undone from a history panel.

@@ -2,8 +2,8 @@
 
 memento reads archivero's ``media`` table and ``media_instances`` view (read-only) and keeps a small cache
 in its own database (``cat_*`` tables): one row per asset with its timeline date (ADR 0008, ADR 0010), camera
-and flags, and the sources its copies came from. The cache is rebuilt whenever the inventory changes, and when
-the rules that place assets change (``CATALOG_RULES``).
+and flags, and the sources its copies came from, plus the near-duplicate candidates (``duplicates``, ADR 0011).
+The cache is rebuilt whenever the inventory changes, and when the rules that place assets change (``CATALOG_RULES``).
 """
 
 import os
@@ -14,11 +14,12 @@ from collections import defaultdict
 from datetime import datetime
 
 from ..db import get_meta, open_inventory, set_meta
+from . import duplicates
 
 PLACEHOLDER_DAYS = ("01-01",)  # a content date on 1 January at midnight is usually an unset clock
 
 # Bumped whenever the rules that place assets change, so existing catalogs are rebuilt (ADR 0009).
-CATALOG_RULES = "2"
+CATALOG_RULES = "5"  # 3-5: near duplicates (ADR 0011)
 
 # Modification dates (ADR 0010). A modification day is judged by the dated copies saved that day: if most of
 # them were taken on another day, files were copied then, not shot. A day with too few dated copies to judge
@@ -180,10 +181,13 @@ def build(con, log=None):
         "gps_lat, gps_lon, nonpersonal, thumb FROM inv.media").fetchall()
     inst = defaultdict(list)
     mdates = defaultdict(list)
+    oldest = {}
     rows = con.execute("SELECT hash, origin, path, container, mtime FROM inv.media_instances").fetchall()
     for h, origin, path, container, mtime in rows:
         inst[h].append((origin, path, container))
         mdates[h].append(local_date(mtime))
+        if mtime is not None and (oldest.get(h) is None or mtime < oldest[h]):
+            oldest[h] = mtime
     labels, src_of = _sources(inventory, [(o, p, c) for h, o, p, c, _ in rows], log)
     content = {r[0]: r[3] for r in media if r[3] and plausible(r[3])}
     skip = copy_days(mtime_stats(mdates, content))
@@ -219,6 +223,7 @@ def build(con, log=None):
                         [(i, root, label) for i, (root, label) in labels.items()])
         con.executemany("INSERT INTO main.cat_asset_sources VALUES (?, ?)", sorted(links))
         con.executemany("INSERT INTO main.cat_instance_sources VALUES (?, ?)", sorted(src_of.items()))
+        duplicates.build(con, oldest, plausible, log)
         set_meta(con, "catalog_fingerprint", fingerprint(con))
         set_meta(con, "catalog_built_at", time.time())
     log("Catalog: %d assets, %d sources, %d placed by a modification date (%d copy days skipped) (%.1f s)."
@@ -242,13 +247,17 @@ QUEUES = {
     "suspicious_date": "a.suspicious = 1",
     "no_location": "a.has_gps = 0",
     "unreadable": "a.status <> 'ok'",
+    "near_duplicates": "EXISTS (SELECT 1 FROM main.dup_members d WHERE d.hash = a.hash)",
 }
+# Versions of a near-duplicate group other than the one kept (ADR 0011).
+OTHER_VERSION = "EXISTS (SELECT 1 FROM main.dup_members d WHERE d.hash = a.hash AND d.best = 0)"
 
 
 class Filters:
     """Timeline filters, shared by every query so counts and lists always agree."""
 
-    def __init__(self, kind=None, camera=None, source=None, only=None, nonpersonal=False):
+    def __init__(self, kind=None, camera=None, source=None, only=None, nonpersonal=False, hide_versions=False):
+        self.hide_versions = bool(hide_versions)
         self.kind = kind or None
         self.camera = camera if camera not in (None, "") else None
         self.source = source
@@ -259,6 +268,8 @@ class Filters:
         conds, args = [], []
         if not self.nonpersonal:
             conds.append("a.nonpersonal = 0")
+        if self.hide_versions:
+            conds.append("NOT " + OTHER_VERSION)
         if self.kind:
             kinds = []
             for k in self.kind.split(","):
@@ -287,12 +298,14 @@ class Filters:
         return (" AND ".join(conds) or "1"), args
 
 
-ASSET_COLS = "a.hash, a.kind, a.date, a.date_source, a.width, a.height, a.duration, a.thumb, a.nonpersonal"
+ASSET_COLS = ("a.hash, a.kind, a.date, a.date_source, a.width, a.height, a.duration, a.thumb, a.nonpersonal, "
+              "(SELECT d.best FROM main.dup_members d WHERE d.hash = a.hash)")
+DUP_STATE = {None: None, 1: "kept", 0: "version"}
 
 
 def _item(r):
     return {"hash": r[0], "kind": r[1], "date": r[2], "date_source": r[3], "width": r[4], "height": r[5],
-            "duration": r[6], "thumb": bool(r[7]), "nonpersonal": bool(r[8])}
+            "duration": r[6], "thumb": bool(r[7]), "nonpersonal": bool(r[8]), "dup": DUP_STATE[r[9]]}
 
 
 def days(con, f):
@@ -335,6 +348,8 @@ def summary(con, f):
         inbox[name] = con.execute("SELECT COUNT(*) FROM main.cat_assets a WHERE %s AND %s" % (where, cond),
                                   args).fetchone()[0]
     hidden = con.execute("SELECT COUNT(*) FROM main.cat_assets WHERE nonpersonal = 1").fetchone()[0]
+    versions = con.execute("SELECT COUNT(*) FROM main.cat_assets a WHERE %s AND %s" % (where, OTHER_VERSION),
+                           args).fetchone()[0]
     cameras = [{"name": c, "count": n} for c, n in con.execute(
         "SELECT a.camera, COUNT(*) FROM main.cat_assets a WHERE %s GROUP BY a.camera "
         "ORDER BY a.camera IS NULL, COUNT(*) DESC" % where, args)]
@@ -346,6 +361,7 @@ def summary(con, f):
         "SELECT COUNT(*) FROM main.cat_assets a WHERE %s AND NOT EXISTS "
         "(SELECT 1 FROM main.cat_asset_sources s WHERE s.hash = a.hash)" % where, args).fetchone()[0]
     return {"total": total, "kinds": kinds, "inbox": inbox, "hidden_nonpersonal": hidden,
+            "other_versions": versions, "dup_groups": con.execute("SELECT COUNT(*) FROM main.dup_groups").fetchone()[0],
             "cameras": cameras, "sources": sources, "no_source": no_source,
             "inventory": get_meta(con, "inventory"),
             "root": (con.execute("SELECT value FROM inv.meta WHERE key='root'").fetchone() or [None])[0]}
