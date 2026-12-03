@@ -288,3 +288,26 @@ def test_restore_off_without_runner(inventory, tmp_path):
         assert s["available"] is False and s["reason"]
         r = c.post("/api/assets/%s/restorations" % blake(files["dinner"]), json={"model": "general-x4v3"})
         assert r.status_code == 400
+
+
+def test_queued_run_can_be_cancelled(inventory, restore_client):
+    _, _, files = inventory
+    c, runner, _ = restore_client
+    release, started = threading.Event(), threading.Event()
+    run = runner.run
+
+    def slow(png, opts):
+        started.set()
+        release.wait(5)
+        return run(png, opts)
+    runner.run = slow
+    h = blake(files["old"])
+    first = c.post("/api/assets/%s/restorations" % h, json={"model": "general-x4v3", "scale": 2}).json()
+    second = c.post("/api/assets/%s/restorations" % h, json={"model": "swinir-l", "scale": 2}).json()
+    assert started.wait(5)
+    assert c.delete("/api/restorations/%d" % first["id"]).status_code == 409     # running: cannot be stopped
+    assert c.delete("/api/restorations/%d" % second["id"]).json() == {"deleted": second["id"]}
+    release.set()
+    items = _wait(c, h)
+    assert [(i["id"], i["status"]) for i in items] == [(first["id"], "done")]
+    assert len(runner.calls) == 1

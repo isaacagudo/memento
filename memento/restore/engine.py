@@ -85,21 +85,23 @@ class Backend:
         self.provider, self.threads = provider, threads
         self.cache_dir = cache_dir or os.path.expanduser("~/.cache/memento/coreml")
 
-    def session(self, path):
+    def session(self, path, accelerate=True):
+        """accelerate=False: the CPU even when the backend has another provider (for models CoreML splits up)."""
         import onnxruntime as ort
 
         opts = ort.SessionOptions()
         if self.threads:
             opts.intra_op_num_threads = self.threads
-        providers = PROVIDERS[self.provider]
-        if self.provider == "coreml":
+        provider = self.provider if accelerate else "cpu"
+        providers = PROVIDERS[provider]
+        if provider == "coreml":
             os.makedirs(self.cache_dir, exist_ok=True)
             name, conf = providers[0]
             providers = [(name, dict(conf, ModelCacheDirectory=self.cache_dir))] + providers[1:]
         try:
             return ort.InferenceSession(path, sess_options=opts, providers=providers)
         except Exception:  # noqa: BLE001  CoreML or CUDA refused the model: the CPU always works
-            if self.provider == "cpu":
+            if provider == "cpu":
                 raise
             return ort.InferenceSession(path, sess_options=opts, providers=PROVIDERS["cpu"])
 
@@ -194,7 +196,8 @@ class Restorer:
         with self._lock:
             s = self._sessions.get(model_id)
             if s is None:
-                s = self._sessions[model_id] = self.backend.session(self.models.path(model_id))
+                s = self._sessions[model_id] = self.backend.session(self.models.path(model_id),
+                                                                    MODELS[model_id].accelerate)
             return s
 
     def __call__(self, im, opts: Options):

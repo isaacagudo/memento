@@ -23,6 +23,7 @@ class ModelInfo:
     licence: str
     scale: int = 1     # sr: output / input size
     note: str = ""
+    accelerate: bool = True   # False: always on the CPU (CoreML splits the model into many parts and runs it slower)
 
 
 MODELS = {m.id: m for m in (

@@ -13,6 +13,8 @@ export interface Item {
   thumb: boolean;
   nonpersonal: boolean;
   dup: "kept" | "version" | null; // near duplicates (ADR 0011)
+  rotation: number; // quarter turns clockwise chosen by the user (ADR 0014)
+  restored: number; // finished restorations (ADR 0013)
 }
 
 export interface Source {
@@ -39,7 +41,14 @@ export interface Summary {
 }
 
 export type Queue =
-  "no_date" | "filename_date" | "approx_date" | "suspicious_date" | "no_location" | "unreadable" | "near_duplicates";
+  | "no_date"
+  | "filename_date"
+  | "approx_date"
+  | "suspicious_date"
+  | "no_location"
+  | "unreadable"
+  | "near_duplicates"
+  | "restored";
 
 export interface Days {
   days: [string, number, number][]; // day, count, suspicious
@@ -67,6 +76,7 @@ export interface AssetDetail {
   suspicious: boolean;
   camera: string | null;
   has_gps: boolean;
+  rotation: number;
   instances: Instance[];
   duplicates: Membership;
   prev: string | null;
@@ -176,6 +186,7 @@ export interface RestoreJob {
   width: number | null;
   height: number | null;
   runner: string | null;
+  rotation: number; // quarter turns the original was given before the run (ADR 0014)
 }
 
 export interface Filters {
@@ -264,11 +275,18 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, scale, faces }),
     }),
+  rotate: (h: string, turns: number) =>
+    get<{ rotation: number }>(`/api/assets/${h}/rotation`, undefined, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turns }),
+    }).then((r) => r.rotation),
   deleteRestoration: (id: number) => get<{ deleted: number }>(`/api/restorations/${id}`, undefined, { method: "DELETE" }),
 };
 
-export const thumbUrl = (h: string) => `/api/assets/${h}/thumb`;
-export const previewUrl = (h: string) => `/api/assets/${h}/preview`;
+// r: the rotation to draw (ADR 0014); it also keys the browser cache. Without it the server uses the stored one.
+export const thumbUrl = (h: string, r?: number) => `/api/assets/${h}/thumb${r === undefined ? "" : `?r=${r}`}`;
+export const previewUrl = (h: string, r?: number) => `/api/assets/${h}/preview${r === undefined ? "" : `?r=${r}`}`;
 export const originalUrl = (h: string) => `/api/assets/${h}/original`;
 export const restoredUrl = (id: number, download = false) =>
   `/api/restorations/${id}/image${download ? "?download=true" : ""}`;

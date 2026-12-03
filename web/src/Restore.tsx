@@ -23,13 +23,14 @@ export function jobLabel(j: RestoreJob, models: RestoreModel[]): string {
 
 interface PanelProps {
   hash: string;
-  width: number | null;
+  width: number | null; // as shown, after the user's rotation
   height: number | null;
   selected: RestoreJob | null;
   onSelect: (j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) => void;
+  onCount: (done: number) => void; // finished runs, for the mark on the timeline
 }
 
-export function RestorePanel({ hash, width, height, selected, onSelect }: PanelProps) {
+export function RestorePanel({ hash, width, height, selected, onSelect, onCount }: PanelProps) {
   const [status, setStatus] = useState<RestoreStatus | null>(null);
   const [jobs, setJobs] = useState<RestoreJob[]>([]);
   const [error, setError] = useState("");
@@ -37,6 +38,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
   const [scale, setScale] = useState(2);
   const [faces, setFaces] = useState(false);
   const [busy, setBusy] = useState(false);
+  const loaded = useRef(""); // the photo whose runs are in 'jobs'
 
   useEffect(() => {
     restoreStatus().then(setStatus, (e) => setError(String(e)));
@@ -50,6 +52,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
       api.restorations(hash).then(
         (items) => {
           if (!live) return;
+          loaded.current = hash;
           setJobs(items);
           if (items.some((j) => j.status === "queued" || j.status === "running")) timer = window.setTimeout(load, 2000);
         },
@@ -61,6 +64,11 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
       window.clearTimeout(timer);
     };
   }, [hash, busy]);
+
+  const done = jobs.filter((j) => j.status === "done").length;
+  useEffect(() => {
+    if (loaded.current === hash) onCount(done);
+  }, [hash, done, onCount]);
 
   const models = status?.models ?? [];
   const sr = models.filter((m) => m.kind === "sr" && m.available);
@@ -181,9 +189,9 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
                     </a>
                   </>
                 )}
-                {(j.status === "done" || j.status === "failed") && (
+                {j.status !== "running" && (
                   <button className="link" onClick={() => remove(j)}>
-                    Delete
+                    {j.status === "queued" ? "Cancel" : "Delete"}
                   </button>
                 )}
               </div>
@@ -224,7 +232,7 @@ export function Compare({ hash, job, label, others }: { hash: string; job: Resto
     >
       <img src={restoredUrl(job.id)} alt="Restored" draggable={false} />
       <img
-        src={left ? restoredUrl(left) : previewUrl(hash)}
+        src={left ? restoredUrl(left) : previewUrl(hash, job.rotation)}
         alt="Left side"
         draggable={false}
         className="before"

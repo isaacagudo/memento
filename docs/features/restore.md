@@ -9,7 +9,12 @@ the viewer. Each result is a new picture kept by memento; the original is never 
 
 - A **Restore** panel in the viewer of every photo: a super-resolution model, the final size (same, x2 or x4,
   showing the pixels), and "restore faces".
-- The list of runs of that photo: model, size, time, faces found, where it ran, or the error.
+- The list of runs of that photo: model, size, time, faces found, where it ran, or the error. A queued run can be
+  cancelled; a running one cannot be stopped.
+- A "✦ n" badge on the timeline for photos with finished runs, and "Your work → Restored" in the sidebar to list
+  them.
+- The photo as it is shown: if it was turned in the viewer ([ADR 0014](../adr/0014-rotation-stored-as-a-decision.md)),
+  the model gets the turned picture, and the run keeps that rotation so its comparison stays aligned.
 - **Compare**: the result fills the stage and the original (or another result) covers its left part; drag across
   the picture, or the slider, to move the dividing line.
 - **Download** a result as JPEG, or **Delete** it.
@@ -53,7 +58,7 @@ Limits: enlarging up to 2.5 MP input; faces only, up to 40 MP.
 
 | Table (memento.db) | Holds |
 | --- | --- |
-| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner)` | One row per run |
+| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation)` | One row per run |
 
 ## Where the models run
 
@@ -83,7 +88,8 @@ Copy `~/.config/memento/worker-token` from the worker machine to the same path o
 `--worker-token-file` at it).
 
 **API:** `GET /api/restore` (available, where, models), `GET|POST /api/assets/<hash>/restorations`,
-`GET /api/restorations/<id>/image[?download=true]`, `DELETE /api/restorations/<id>`. The worker: `GET /health`,
+`GET /api/restorations/<id>/image[?download=true]`, `DELETE /api/restorations/<id>` (cancels a queued run or
+deletes a finished one), and `only=restored` on the timeline lists. The worker: `GET /health`,
 `POST /restore?model=&scale=&faces=` with the PNG as the body and `Authorization: Bearer <token>`.
 
 ## Not in this feature

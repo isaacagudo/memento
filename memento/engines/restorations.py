@@ -11,15 +11,16 @@ import time
 
 from .. import db as mdb
 from ..restore.engine import Options, OptionsError, check_size, encode_png
-from . import preview
+from . import preview, rotations
 
 COLUMNS = ("id", "hash", "model", "scale", "faces", "status", "error", "created", "finished", "seconds", "n_faces",
-           "width", "height", "file", "runner")
+           "width", "height", "file", "runner", "rotation")
 
 
 def _row(r):
     d = dict(zip(COLUMNS, r))
     d["faces"] = bool(d["faces"])
+    d["rotation"] = d["rotation"] or 0
     return d
 
 
@@ -57,8 +58,10 @@ class Restorations:
             raise OptionsError("only photos can be restored")
         if w and h_px:
             check_size(w, h_px, opts)
-        cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created) "
-                          "VALUES (?, ?, ?, ?, 'queued', ?)", (h, opts.model, opts.scale, int(opts.faces), time.time()))
+        turns = rotations.get(con, h)   # the run keeps the rotation chosen when it was requested (ADR 0014)
+        cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created, rotation) "
+                          "VALUES (?, ?, ?, ?, 'queued', ?, ?)",
+                          (h, opts.model, opts.scale, int(opts.faces), time.time(), turns))
         con.commit()
         self._start()
         self._wake.set()
@@ -80,12 +83,17 @@ class Restorations:
         return p if os.path.dirname(p).startswith(root) and os.path.isfile(p) else None
 
     def delete(self, con, job_id):
-        """Remove a finished or failed run and its file. Returns False while it is queued or running."""
+        """Remove a run: a queued one is cancelled, a finished or failed one goes with its file. Returns False
+        while it is running (the runner cannot be interrupted)."""
         job = self.get(con, job_id)
         if job is None:
             raise LookupError("unknown restoration")
-        if job["status"] in ("queued", "running"):
+        if job["status"] == "running":
             return False
+        if job["status"] == "queued":
+            gone = con.execute("DELETE FROM res_jobs WHERE id = ? AND status = 'queued'", (job_id,)).rowcount
+            con.commit()
+            return bool(gone)   # 0: the thread took it just now
         p = self.path(job)
         if p:
             os.remove(p)
@@ -132,8 +140,11 @@ class Restorations:
                     self._wake.wait(30)
                     continue
                 job = _row(job)
-                con.execute("UPDATE res_jobs SET status = 'running' WHERE id = ?", (job["id"],))
+                taken = con.execute("UPDATE res_jobs SET status = 'running' WHERE id = ? AND status = 'queued'",
+                                    (job["id"],)).rowcount
                 con.commit()
+                if not taken:   # cancelled meanwhile
+                    continue
                 try:
                     fields = self._process(con, job)
                     fields.update(status="done", error=None)
@@ -154,7 +165,7 @@ class Restorations:
         data = preview.read_copy(con, h)
         if data is None:
             raise OSError("no copy of this picture is reachable now")
-        im = preview.open_image(data, row[0], row[1]).convert("RGB")
+        im = rotations.apply(preview.open_image(data, row[0], row[1]), job["rotation"]).convert("RGB")
         opts = Options(job["model"], job["scale"], job["faces"]).validate()
         check_size(im.width, im.height, opts)
         out, info = self.runner.run(encode_png(im), opts)

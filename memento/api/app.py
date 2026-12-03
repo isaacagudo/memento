@@ -14,13 +14,13 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import Body, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
 from .. import db as mdb
-from ..engines import catalog, duplicates, preview, tags
+from ..engines import catalog, duplicates, preview, rotations, tags
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
 from ..restore.engine import MAX_SR_MEGAPIXELS, Options, OptionsError
@@ -148,8 +148,17 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
                 inst["online"] = False
         return out
 
+    def turns_for(h, r):
+        """The rotation to draw: the one the URL names (it also keys the browser cache), else the stored one."""
+        if r is None:
+            return rotations.get(store.con(), h), {"Cache-Control": "private, no-cache"}
+        if r not in (0, 1, 2, 3):
+            raise HTTPException(400, "r is a number of quarter turns, 0-3")
+        return r, {"Cache-Control": "private, max-age=86400"}
+
     @app.get("/api/assets/{h}/thumb")
-    def thumb(h: str):
+    def thumb(h: str, r: Optional[int] = None):
+        """archivero's thumbnail, turned by the user's rotation (ADR 0014)."""
         check_hash(h)
         con = store.con()
         row = con.execute("SELECT thumb FROM inv.media WHERE hash = ?", (h,)).fetchone()
@@ -159,25 +168,43 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         p = (root / row[0]).resolve()
         if root not in p.parents or not p.is_file():
             raise HTTPException(404, "no thumbnail")
-        return FileResponse(str(p), media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
+        turns, headers = turns_for(h, r)
+        if turns:
+            return Response(rotations.rotate_webp(p.read_bytes(), turns), media_type="image/webp", headers=headers)
+        return FileResponse(str(p), media_type="image/webp", headers=headers)
 
     @app.get("/api/assets/{h}/preview")
-    def large_preview(h: str):
-        """1,600 px WebP, rendered from a copy on first view and cached; videos get their thumbnail."""
+    def large_preview(h: str, r: Optional[int] = None):
+        """1,600 px WebP, rendered from a copy on first view and cached; videos get their thumbnail.
+        r: quarter turns clockwise to draw (default: the stored rotation, ADR 0014)."""
         check_hash(h)
         con = store.con()
         row = con.execute("SELECT kind, orientation FROM inv.media WHERE hash = ?", (h,)).fetchone()
         if row is None:
             raise HTTPException(404, "unknown asset")
         if row[0] == "video":
-            return thumb(h)
+            return thumb(h, r)
+        turns, headers = turns_for(h, r)
         try:
-            p = preview.get_preview(con, store.db_path, h, row[0], row[1])
+            p = preview.get_preview(con, store.db_path, h, row[0], row[1], turns)
         except Exception:
             p = None
         if p is None:
-            return thumb(h)
-        return FileResponse(p, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
+            return thumb(h, r)
+        return FileResponse(p, media_type="image/webp", headers=headers)
+
+    @app.put("/api/assets/{h}/rotation")
+    def set_rotation(h: str, turns: int = Body(..., embed=True)):
+        """Turn a picture that shows sideways: quarter turns clockwise on top of its own orientation, stored in
+        memento.db (0 forgets it). The file is never changed."""
+        check_hash(h)
+        con = store.con()
+        row = con.execute("SELECT kind FROM inv.media WHERE hash = ?", (h,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "unknown asset")
+        if row[0] not in ("image", "raw"):
+            raise HTTPException(400, "only photos can be rotated")
+        return {"rotation": rotations.put(con, h, turns)}
 
     @app.get("/api/assets/{h}/original")
     def original(h: str):
@@ -306,10 +333,11 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
 
     @app.delete("/api/restorations/{job_id}")
     def restoration_delete(job_id: int):
-        """Delete a finished or failed run and its picture (only memento's own copy; the original is untouched)."""
+        """Cancel a queued run, or delete a finished or failed one and its picture (only memento's own copy; the
+        original is untouched). A running one cannot be stopped."""
         try:
             if not restorations.delete(store.con(), job_id):
-                raise HTTPException(409, "the run has not finished yet")
+                raise HTTPException(409, "the run is in progress")
         except LookupError as err:
             raise HTTPException(404, str(err))
         return {"deleted": job_id}

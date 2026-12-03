@@ -10,7 +10,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 2                 # memento.db (2: near duplicates and their decisions)
+SCHEMA_VERSION = 3                 # memento.db (2: near duplicates and their decisions; 3: rotations)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -114,9 +114,18 @@ CREATE TABLE IF NOT EXISTS res_jobs (
     width    INTEGER,
     height   INTEGER,
     file     TEXT,                 -- relative to <memento.db>.restored/
-    runner   TEXT                  -- where it ran: "this computer" or the worker address
+    runner   TEXT,                 -- where it ran: "this computer" or the worker address
+    rotation INTEGER DEFAULT 0     -- quarter turns clockwise applied to the original before the run (ADR 0014)
 );
 CREATE INDEX IF NOT EXISTS idx_res_jobs_hash ON res_jobs(hash);
+
+-- Rotations (ADR 0014): the user's correction of a picture shown sideways, in quarter turns clockwise on top of
+-- its own orientation. A decision, kept like dup_decisions; the files are never changed.
+CREATE TABLE IF NOT EXISTS rotations (
+    hash       TEXT PRIMARY KEY,
+    turns      INTEGER NOT NULL CHECK (turns BETWEEN 1 AND 3),
+    decided_at REAL
+);
 """
 
 
@@ -228,6 +237,20 @@ def _drop_stale_cache(con):
     ref.close()
 
 
+# Columns added to tables that hold decisions or results (not a cache), for databases made by an older memento.
+ADDED_COLUMNS = (("res_jobs", "rotation", "INTEGER DEFAULT 0"),)
+
+
+def _add_columns(con):
+    for table, column, decl in ADDED_COLUMNS:
+        if column not in _columns(con, table):
+            try:
+                con.execute("ALTER TABLE main.%s ADD COLUMN %s %s" % (table, column, decl))
+            except sqlite3.OperationalError:
+                if column not in _columns(con, table):   # not another connection adding it at the same time
+                    raise
+
+
 def _open_main(db_path):
     con = sqlite3.connect(file_uri(db_path), uri=True, check_same_thread=False)
     con.row_factory = sqlite3.Row
@@ -235,6 +258,7 @@ def _open_main(db_path):
     con.execute("PRAGMA synchronous=NORMAL")
     _drop_stale_cache(con)
     con.executescript(SCHEMA)
+    _add_columns(con)
     v = get_meta(con, "schema_version")
     if v is None:
         set_meta(con, "schema_version", SCHEMA_VERSION)
@@ -244,7 +268,7 @@ def _open_main(db_path):
         con.close()
         raise InventoryError("%s was created by a newer memento (schema %s)." % (db_path, v))
     elif int(v) < SCHEMA_VERSION:
-        # Every change so far only adds tables (created above); the catalog rules version makes
+        # Every change so far only adds tables and columns (created above); the catalog rules version makes
         # the cache rebuild itself.
         set_meta(con, "schema_version", SCHEMA_VERSION)
         con.commit()

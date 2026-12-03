@@ -109,6 +109,7 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
 .badge.fn { left: 4px; top: 4px; background: rgba(61, 107, 140, 0.85); }
 .badge.np { right: 4px; top: 4px; background: rgba(120, 110, 100, 0.85); }
 .cell .badge.dup { right: 4px; bottom: 4px; background: rgba(150, 95, 30, 0.88); }
+.cell .badge.restored { right: 4px; top: 4px; background: rgba(110, 60, 150, 0.9); }
 .cell.version img { opacity: 0.7; }
 .day .badge.warn { background: var(--warn-soft); color: var(--warn); }
 
@@ -162,6 +163,9 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
 .meta dt { color: var(--muted); }
 .meta dd { margin: 0; word-break: break-word; }
 .meta.tags > div { grid-template-columns: 150px 1fr; font-size: 12px; }
+.rotate { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.rotate > span { margin-right: auto; }
+.rotate button:not(.link) { min-width: 34px; font-size: 16px; }
 .restore { margin-top: 14px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .restore summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 .restore-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 8px 0; }

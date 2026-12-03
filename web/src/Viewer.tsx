@@ -2,8 +2,8 @@
 // metadata from archivero and, when ExifTool is installed, the raw tags. Photos can be restored with local
 // models and each result compared with the original (Restore.tsx).
 
-import { useEffect, useState } from "react";
-import { api, AssetDetail, Filters, originalUrl, previewUrl, RawTags, RestoreJob, RestoreModel, thumbUrl } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { api, AssetDetail, Filters, Item, originalUrl, previewUrl, RawTags, RestoreJob, RestoreModel, thumbUrl } from "./api";
 import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, timestamp } from "./format";
 import { Compare, jobLabel, RestorePanel, Side } from "./Restore";
 
@@ -13,13 +13,15 @@ interface Props {
   onClose: () => void;
   onGo: (hash: string) => void;
   onCompare: (hash: string) => void;
+  onPatch: (hash: string, patch: Partial<Item>) => void; // the timeline shows a rotation or restoration at once
 }
 
-export function Viewer({ hash, filters, onClose, onGo, onCompare }: Props) {
+export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch }: Props) {
   const [a, setA] = useState<AssetDetail | null>(null);
   const [error, setError] = useState("");
   const [cmp, setCmp] = useState<{ job: RestoreJob; label: string; others: Side[] } | null>(null);
   useEffect(() => setCmp(null), [hash]);
+  const count = useCallback((n: number) => onPatch(hash, { restored: n }), [hash, onPatch]);
   useEffect(() => {
     let live = true;
     setError("");
@@ -51,7 +53,7 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare }: Props) {
         ) : cmp && cmp.job.hash === hash ? (
           <Compare hash={hash} job={cmp.job} label={cmp.label} others={cmp.others} />
         ) : (
-          <img key={hash} src={previewUrl(hash)} alt="" />
+          <img key={hash} src={previewUrl(hash, m?.hash === hash ? a?.rotation : undefined)} alt="" />
         )}
         <button className="nav prev" disabled={!a?.prev} onClick={() => a?.prev && onGo(a.prev)} aria-label="Previous">
           ‹
@@ -69,6 +71,16 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare }: Props) {
           <Details
             a={a}
             onCompare={onCompare}
+            onRotate={(turns) =>
+              api.rotate(hash, turns).then(
+                (r) => {
+                  setA((d) => (d && d.media.hash === hash ? { ...d, rotation: r } : d));
+                  onPatch(hash, { rotation: r });
+                },
+                (e) => setError(String(e)),
+              )
+            }
+            onCount={count}
             selected={cmp?.job ?? null}
             onSelect={(j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) =>
               setCmp(
@@ -93,11 +105,15 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare }: Props) {
 interface DetailsProps {
   a: AssetDetail;
   onCompare: (hash: string) => void;
+  onRotate: (turns: number) => void;
+  onCount: (done: number) => void;
   selected: RestoreJob | null;
   onSelect: (j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) => void;
 }
 
-function Details({ a, onCompare, selected, onSelect }: DetailsProps) {
+const TURNED = ["", "turned right", "upside down", "turned left"];
+
+function Details({ a, onCompare, onRotate, onCount, selected, onSelect }: DetailsProps) {
   const m = a.media;
   const flags: string[] = [];
   if (m.nonpersonal) flags.push(`Not personal (${String(m.nonpersonal_why ?? "").replace(/,/g, ", ")})`);
@@ -169,12 +185,29 @@ function Details({ a, onCompare, selected, onSelect }: DetailsProps) {
         </p>
       )}
       {(m.kind === "image" || m.kind === "raw") && (
+        <div className="rotate">
+          <span className="muted small">{a.rotation ? `Shown ${TURNED[a.rotation]}` : "Rotate"}</span>
+          <button onClick={() => onRotate(a.rotation + 3)} title="Turn left (stored in memento; the file is not changed)">
+            ↺
+          </button>
+          <button onClick={() => onRotate(a.rotation + 1)} title="Turn right (stored in memento; the file is not changed)">
+            ↻
+          </button>
+          {a.rotation > 0 && (
+            <button className="link" onClick={() => onRotate(0)}>
+              Undo
+            </button>
+          )}
+        </div>
+      )}
+      {(m.kind === "image" || m.kind === "raw") && (
         <RestorePanel
           hash={m.hash as string}
-          width={(m.width as number) ?? null}
-          height={(m.height as number) ?? null}
+          width={((a.rotation % 2 ? m.height : m.width) as number) ?? null}
+          height={((a.rotation % 2 ? m.width : m.height) as number) ?? null}
           selected={selected}
           onSelect={onSelect}
+          onCount={onCount}
         />
       )}
       <h3>{a.instances.length === 1 ? "1 copy" : `${a.instances.length} copies`}</h3>

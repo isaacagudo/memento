@@ -3,7 +3,7 @@
 // (#view=duplicates&group=<hash>&asset=<hash>).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, Days, Filters, NO_FILTERS, Queue, Summary } from "./api";
+import { api, Days, Filters, Item, NO_FILTERS, Queue, Summary } from "./api";
 import { count, QUEUE_LABELS } from "./format";
 import { Duplicates } from "./Duplicates";
 import { Timeline } from "./Timeline";
@@ -39,11 +39,13 @@ export function App() {
   const [error, setError] = useState("");
   const [route, setRoute] = useState<Route>(readRoute());
   const [stamp, setStamp] = useState(0); // bumped when a duplicates decision changes the counts
+  const [counts, setCounts] = useState(0); // bumped when only the sidebar counts change (restorations)
+  const [patches, setPatches] = useState<Record<string, Partial<Item>>>({}); // viewer changes, shown at once
   const open = route.asset;
 
   useEffect(() => {
     api.summary(filters.nonpersonal).then(setSummary, (e) => setError(String(e)));
-  }, [filters.nonpersonal, stamp]);
+  }, [filters.nonpersonal, stamp, counts]);
   useEffect(() => {
     setDays(null);
     api.days(filters).then(setDays, (e) => setError(String(e)));
@@ -65,6 +67,14 @@ export function App() {
   const close = useCallback(() => go(null), [go]);
   const compare = useCallback((h: string) => navigate({ view: "duplicates", group: h, asset: null }), [navigate]);
   const changed = useCallback(() => setStamp((n) => n + 1), []);
+  const patch = useCallback((h: string, p: Partial<Item>) => {
+    setPatches((all) => {
+      const old = all[h] ?? {};
+      if (Object.entries(p).every(([k, v]) => old[k as keyof Item] === v)) return all;
+      return { ...all, [h]: { ...old, ...p } };
+    });
+    if ("restored" in p) setCounts((n) => n + 1);
+  }, []);
 
   const set = (patch: Partial<Filters>) => setFilters((f) => ({ ...f, ...patch }));
   const shown = useMemo(() => (days ? days.days.reduce((s, d) => s + d[1], 0) + days.undated : 0), [days]);
@@ -184,6 +194,26 @@ export function App() {
             </ul>
             <p className="muted small">Fixing comes later; for now these are counts and filters.</p>
           </section>
+          {summary && (summary.inbox.restored ?? 0) > 0 && (
+            <section>
+              <h3>Your work</h3>
+              <ul className="inbox">
+                <li>
+                  <button
+                    className={filters.only === "restored" ? "on" : ""}
+                    title="Photos with at least one finished restoration"
+                    onClick={() => {
+                      set({ only: filters.only === "restored" ? "" : "restored" });
+                      if (route.view !== "timeline") navigate({ view: "timeline", group: null });
+                    }}
+                  >
+                    <span>✦ Restored</span>
+                    <span className="n">{count(summary.inbox.restored)}</span>
+                  </button>
+                </li>
+              </ul>
+            </section>
+          )}
           <section>
             <h3>Sources</h3>
             <ul className="sources">
@@ -229,7 +259,7 @@ export function App() {
           {route.view === "duplicates" ? (
             <Duplicates focus={route.group} onOpen={go} onChanged={changed} />
           ) : days ? (
-            <Timeline days={days} filters={filters} onOpen={go} focus={open} />
+            <Timeline days={days} filters={filters} patches={patches} onOpen={go} focus={open} />
           ) : (
             <div className="timeline empty">
               <p>Loading…</p>
@@ -237,7 +267,9 @@ export function App() {
           )}
         </main>
       </div>
-      {open && <Viewer hash={open} filters={filters} onClose={close} onGo={go} onCompare={compare} />}
+      {open && (
+        <Viewer hash={open} filters={filters} onClose={close} onGo={go} onCompare={compare} onPatch={patch} />
+      )}
     </div>
   );
 }
