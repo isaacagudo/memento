@@ -1,15 +1,35 @@
-// memento's home screen: filters on top, the problems inbox and sources on the left, the timeline in the
-// middle, and the viewer over it. The open asset lives in the URL hash (#asset=<hash>).
+// memento's home screen: filters on top, the problems inbox and sources on the left, the timeline (or the near
+// duplicates) in the middle, and the viewer over it. The view and the open asset live in the URL hash
+// (#view=duplicates&group=<hash>&asset=<hash>).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, Days, Filters, NO_FILTERS, Queue, Summary } from "./api";
 import { count, QUEUE_LABELS } from "./format";
+import { Duplicates } from "./Duplicates";
 import { Timeline } from "./Timeline";
 import { Viewer } from "./Viewer";
 
-function hashAsset(): string | null {
-  const m = /asset=([0-9a-f]+)/.exec(window.location.hash);
-  return m ? m[1] : null;
+type View = "timeline" | "duplicates";
+interface Route {
+  view: View;
+  group: string | null; // duplicates: the asset whose group is shown first
+  asset: string | null; // open in the viewer
+}
+
+function readRoute(): Route {
+  const p = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const h = (k: string) => (/^[0-9a-f]+$/.test(p.get(k) ?? "") ? p.get(k) : null);
+  return { view: p.get("view") === "duplicates" ? "duplicates" : "timeline", group: h("group"), asset: h("asset") };
+}
+
+function writeRoute(r: Route) {
+  const p = new URLSearchParams();
+  if (r.view !== "timeline") p.set("view", r.view);
+  if (r.group) p.set("group", r.group);
+  if (r.asset) p.set("asset", r.asset);
+  const s = p.toString();
+  if (s) window.location.hash = s;
+  else history.replaceState(null, "", window.location.pathname + window.location.search);
 }
 
 export function App() {
@@ -17,27 +37,34 @@ export function App() {
   const [summary, setSummary] = useState<Summary | null>(null);
   const [days, setDays] = useState<Days | null>(null);
   const [error, setError] = useState("");
-  const [open, setOpen] = useState<string | null>(hashAsset());
+  const [route, setRoute] = useState<Route>(readRoute());
+  const [stamp, setStamp] = useState(0); // bumped when a duplicates decision changes the counts
+  const open = route.asset;
 
   useEffect(() => {
     api.summary(filters.nonpersonal).then(setSummary, (e) => setError(String(e)));
-  }, [filters.nonpersonal]);
+  }, [filters.nonpersonal, stamp]);
   useEffect(() => {
     setDays(null);
     api.days(filters).then(setDays, (e) => setError(String(e)));
-  }, [filters]);
+  }, [filters, stamp]);
   useEffect(() => {
-    const on = () => setOpen(hashAsset());
+    const on = () => setRoute(readRoute());
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
   }, []);
 
-  const go = useCallback((h: string | null) => {
-    if (h) window.location.hash = `asset=${h}`;
-    else history.replaceState(null, "", window.location.pathname + window.location.search);
-    setOpen(h);
+  const navigate = useCallback((patch: Partial<Route>) => {
+    setRoute((r) => {
+      const next = { ...r, ...patch };
+      writeRoute(next);
+      return next;
+    });
   }, []);
+  const go = useCallback((h: string | null) => navigate({ asset: h }), [navigate]);
   const close = useCallback(() => go(null), [go]);
+  const compare = useCallback((h: string) => navigate({ view: "duplicates", group: h, asset: null }), [navigate]);
+  const changed = useCallback(() => setStamp((n) => n + 1), []);
 
   const set = (patch: Partial<Filters>) => setFilters((f) => ({ ...f, ...patch }));
   const shown = useMemo(() => (days ? days.days.reduce((s, d) => s + d[1], 0) + days.undated : 0), [days]);
@@ -51,56 +78,87 @@ export function App() {
           <img src="/favicon.svg" alt="" width={22} height={22} />
           memento
         </h1>
-        <span className="muted">
-          {days ? `${count(shown)} of ${count(summary?.total ?? shown)}` : "Loading…"}
-        </span>
-        <div className="filters">
-          <label>
-            Kind
-            <select value={filters.kind} onChange={(e) => set({ kind: e.target.value })}>
-              <option value="">All</option>
-              <option value="photo">Photos{summary ? ` (${count((summary.kinds.image ?? 0) + (summary.kinds.raw ?? 0))})` : ""}</option>
-              <option value="raw">RAW only{summary?.kinds.raw ? ` (${count(summary.kinds.raw)})` : ""}</option>
-              <option value="video">Videos{summary ? ` (${count(summary.kinds.video ?? 0)})` : ""}</option>
-            </select>
-          </label>
-          <label>
-            Camera
-            <select value={filters.camera} onChange={(e) => set({ camera: e.target.value })}>
-              <option value="">All</option>
-              {summary?.cameras.map((c) => (
-                <option key={c.name ?? "-"} value={c.name ?? "-"}>
-                  {c.name ?? "No camera"} ({count(c.count)})
+        <nav className="tabs">
+          <button
+            className={route.view === "timeline" ? "on" : ""}
+            onClick={() => navigate({ view: "timeline", group: null })}
+          >
+            Timeline
+          </button>
+          <button
+            className={route.view === "duplicates" ? "on" : ""}
+            onClick={() => navigate({ view: "duplicates", group: null })}
+          >
+            Duplicates{summary ? ` (${count(summary.dup_groups)})` : ""}
+          </button>
+        </nav>
+        {route.view === "timeline" && (
+          <span className="muted">{days ? `${count(shown)} of ${count(summary?.total ?? shown)}` : "Loading…"}</span>
+        )}
+        {route.view === "timeline" && (
+          <div className="filters">
+            <label>
+              Kind
+              <select value={filters.kind} onChange={(e) => set({ kind: e.target.value })}>
+                <option value="">All</option>
+                <option value="photo">
+                  Photos{summary ? ` (${count((summary.kinds.image ?? 0) + (summary.kinds.raw ?? 0))})` : ""}
                 </option>
-              ))}
-            </select>
-          </label>
-          <button
-            className={"toggle" + (filters.only === "no_date" ? " on" : "")}
-            onClick={() => set({ only: filters.only === "no_date" ? "" : "no_date" })}
-          >
-            No date
-          </button>
-          <button
-            className={"toggle" + (filters.only === "no_location" ? " on" : "")}
-            onClick={() => set({ only: filters.only === "no_location" ? "" : "no_location" })}
-          >
-            No GPS
-          </button>
-          <label className="check" title="Icons, wallpapers, stock and cached images flagged by archivero">
-            <input
-              type="checkbox"
-              checked={filters.nonpersonal}
-              onChange={(e) => set({ nonpersonal: e.target.checked })}
-            />
-            Show non-personal{summary ? ` (${count(summary.hidden_nonpersonal)})` : ""}
-          </label>
-          {(filters.kind || filters.camera || filters.source || filters.only) && (
-            <button className="link" onClick={() => setFilters({ ...NO_FILTERS, nonpersonal: filters.nonpersonal })}>
-              Clear filters
+                <option value="raw">RAW only{summary?.kinds.raw ? ` (${count(summary.kinds.raw)})` : ""}</option>
+                <option value="video">Videos{summary ? ` (${count(summary.kinds.video ?? 0)})` : ""}</option>
+              </select>
+            </label>
+            <label>
+              Camera
+              <select value={filters.camera} onChange={(e) => set({ camera: e.target.value })}>
+                <option value="">All</option>
+                {summary?.cameras.map((c) => (
+                  <option key={c.name ?? "-"} value={c.name ?? "-"}>
+                    {c.name ?? "No camera"} ({count(c.count)})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className={"toggle" + (filters.only === "no_date" ? " on" : "")}
+              onClick={() => set({ only: filters.only === "no_date" ? "" : "no_date" })}
+            >
+              No date
             </button>
-          )}
-        </div>
+            <button
+              className={"toggle" + (filters.only === "no_location" ? " on" : "")}
+              onClick={() => set({ only: filters.only === "no_location" ? "" : "no_location" })}
+            >
+              No GPS
+            </button>
+            <label className="check" title="Icons, wallpapers, stock and cached images flagged by archivero">
+              <input
+                type="checkbox"
+                checked={filters.nonpersonal}
+                onChange={(e) => set({ nonpersonal: e.target.checked })}
+              />
+              Show non-personal{summary ? ` (${count(summary.hidden_nonpersonal)})` : ""}
+            </label>
+            <label className="check" title="Show only the kept version of each group of near duplicates">
+              <input
+                type="checkbox"
+                checked={filters.hideVersions}
+                onChange={(e) => set({ hideVersions: e.target.checked })}
+              />
+              Hide other versions{summary ? ` (${count(summary.other_versions)})` : ""}
+            </label>
+            {(filters.kind || filters.camera || filters.source || filters.only) && (
+              <button
+                className="link"
+                onClick={() =>
+                  setFilters({ ...NO_FILTERS, nonpersonal: filters.nonpersonal, hideVersions: filters.hideVersions })
+                }
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
       </header>
       <div className="body">
         <aside className="side">
@@ -113,7 +171,10 @@ export function App() {
                     <button
                       className={filters.only === q ? "on" : ""}
                       title={QUEUE_LABELS[q][1]}
-                      onClick={() => set({ only: filters.only === q ? "" : q })}
+                      onClick={() => {
+                        set({ only: filters.only === q ? "" : q });
+                        if (route.view !== "timeline") navigate({ view: "timeline", group: null });
+                      }}
                     >
                       <span>{QUEUE_LABELS[q][0]}</span>
                       <span className="n">{count(summary.inbox[q] ?? 0)}</span>
@@ -165,7 +226,9 @@ export function App() {
           )}
         </aside>
         <main className="main">
-          {days ? (
+          {route.view === "duplicates" ? (
+            <Duplicates focus={route.group} onOpen={go} onChanged={changed} />
+          ) : days ? (
             <Timeline days={days} filters={filters} onOpen={go} focus={open} />
           ) : (
             <div className="timeline empty">
@@ -174,7 +237,7 @@ export function App() {
           )}
         </main>
       </div>
-      {open && <Viewer hash={open} filters={filters} onClose={close} onGo={go} />}
+      {open && <Viewer hash={open} filters={filters} onClose={close} onGo={go} onCompare={compare} />}
     </div>
   );
 }

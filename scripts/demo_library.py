@@ -3,7 +3,8 @@
 
 The pictures are drawn landscapes (sky, sun, hills, sea, trees) with EXIF dates and cameras, spread over
 several years and folders, with the mess real backups have: copies in a "backup" folder, an old Windows XP
-laptop, a zip, pictures dated only by their file name, undated scans, and icons that are not personal.
+laptop, a zip, pictures dated only by their file name, undated scans, icons that are not personal, and near
+duplicates (copies reduced for the web, sent by WhatsApp or re-saved in an editor, and a burst).
 
     python scripts/demo_library.py /tmp/memento-demo
     cd /tmp/memento-demo && memento serve
@@ -69,10 +70,12 @@ def landscape():
     return im.filter(ImageFilter.SMOOTH)
 
 
-def jpeg(im, date=None, camera=None, gps=None):
+def jpeg(im, date=None, camera=None, gps=None, software=None, quality=85):
     ex = Image.Exif()
     if camera:
         ex[0x010F], ex[0x0110] = camera
+    if software:
+        ex[0x0131] = software
     if date:
         ex.get_ifd(0x8769)[0x9003] = date.strftime("%Y:%m:%d %H:%M:%S")
     if gps:
@@ -81,7 +84,7 @@ def jpeg(im, date=None, camera=None, gps=None):
         ex.get_ifd(0x8825).update({1: "N" if lat >= 0 else "S", 2: dms(abs(lat)),
                                    3: "E" if lon >= 0 else "W", 4: dms(abs(lon))})
     buf = io.BytesIO()
-    im.save(buf, "JPEG", quality=85, exif=ex)
+    im.save(buf, "JPEG", quality=quality, exif=ex)
     return buf.getvalue()
 
 
@@ -107,17 +110,44 @@ def build(dest):
     tree = os.path.join(dest, "nas")
     copy_day = datetime(2014, 2, 1).timestamp()
     n = 0
+    shots = []  # (image, date, camera, gps, trip folder, name) for the near duplicates below
     for folder, start, cam, gps in TRIPS:
         t = start
         for i in range(random.randint(14, 30)):
             t += timedelta(minutes=random.randint(3, 400))
             g = (gps[0] + random.uniform(-0.03, 0.03), gps[1] + random.uniform(-0.03, 0.03)) if gps else None
-            data = jpeg(landscape(), t, CAMERAS[cam], g if cam == 3 else None)
+            im = landscape()
+            data = jpeg(im, t, CAMERAS[cam], g if cam == 3 else None)
             name = "IMG_%04d.JPG" % (100 + i) if cam != 1 else "DSC%05d.JPG" % (300 + i)
             put(tree, "Fotos/%d/%s/%s" % (start.year, folder, name), data, copy_day)
             if i % 4 == 0:  # an old copy in a backup folder
                 put(tree, "Backup 2010/Fotos/%s/%s" % (folder, name), data, copy_day)
+            if i % 5 == 1:
+                shots.append((im, t, CAMERAS[cam], g if cam == 3 else None, folder, name))
             n += 1
+    # Near duplicates of some trip photos: reduced for the web keeping the EXIF, sent by WhatsApp without any
+    # metadata, or re-saved full size in an editor
+    for k, (im, t, cam, g, folder, name) in enumerate(shots):
+        if k % 3 == 0:
+            put(tree, "Web/%s/%s" % (folder, name), jpeg(im.resize((W // 2, H // 2), Image.LANCZOS), t, cam, g))
+            n += 1
+        if k % 3 == 1 or k == 0:
+            wa = io.BytesIO()
+            im.resize((W * 3 // 4, H * 3 // 4), Image.LANCZOS).save(wa, "JPEG", quality=55)
+            put(tree, "Movil/WhatsApp Images/IMG-%s-WA%04d.jpg" % ((t + timedelta(days=200)).strftime("%Y%m%d"),
+                                                                   50 + k), wa.getvalue())
+            n += 1
+        if k % 3 == 2 or k == 0:
+            put(tree, "Fotos/Editadas/%s" % name, jpeg(im, t, cam, g, software="Picasa 2.7", quality=95))
+            n += 1
+    # A burst: three frames one second apart, almost the same picture; kept apart from each other
+    burst = landscape()
+    t = datetime(2013, 5, 4, 18, 30, 12)
+    for k in range(3):
+        frame = burst.transform(burst.size, Image.AFFINE, (1, 0, k * 2, 0, 1, 0))
+        put(tree, "Fotos/2013/2013-05 Lisboa/IMG_9%03d.JPG" % k,
+            jpeg(frame, t + timedelta(seconds=k), CAMERAS[3]))
+        n += 1
     # An old Windows XP laptop copied whole
     xp = "Backups/Portatil viejo"
     for rel in ("WINDOWS/system32/ntoskrnl.exe", "Program Files/Picasa2/Picasa2.exe", "boot.ini", "ntldr",

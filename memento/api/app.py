@@ -20,7 +20,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
 from .. import db as mdb
-from ..engines import catalog, preview, tags
+from ..engines import catalog, duplicates, preview, tags
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
 from ..restore.engine import MAX_SR_MEGAPIXELS, Options, OptionsError
@@ -88,9 +88,10 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(hosts))
 
-    def filters(kind, camera, source, only, nonpersonal):
+    def filters(kind, camera, source, only, nonpersonal, hide_versions=False):
         try:
-            f = catalog.Filters(kind=kind, camera=camera, source=source, only=only, nonpersonal=nonpersonal)
+            f = catalog.Filters(kind=kind, camera=camera, source=source, only=only, nonpersonal=nonpersonal,
+                                hide_versions=hide_versions)
             f.where()
         except ValueError as err:
             raise HTTPException(400, str(err))
@@ -110,17 +111,17 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
 
     @app.get("/api/days")
     def days(kind: Optional[str] = None, camera: Optional[str] = None, source: Optional[int] = None,
-             only: Optional[str] = None, nonpersonal: bool = False):
+             only: Optional[str] = None, nonpersonal: bool = False, hide_versions: bool = False):
         """Assets per day ([day, count, suspicious]) and the number without a date."""
-        return catalog.days(store.con(), filters(kind, camera, source, only, nonpersonal))
+        return catalog.days(store.con(), filters(kind, camera, source, only, nonpersonal, hide_versions))
 
     @app.get("/api/assets")
     def assets(day_from: Optional[str] = Query(None, alias="from"), day_to: Optional[str] = Query(None, alias="to"),
                undated: bool = False, offset: int = 0, limit: int = Query(500, le=5000),
                kind: Optional[str] = None, camera: Optional[str] = None, source: Optional[int] = None,
-               only: Optional[str] = None, nonpersonal: bool = False):
+               only: Optional[str] = None, nonpersonal: bool = False, hide_versions: bool = False):
         """The assets of a date range (days 'YYYY-MM-DD', inclusive), or a page of the undated ones."""
-        f = filters(kind, camera, source, only, nonpersonal)
+        f = filters(kind, camera, source, only, nonpersonal, hide_versions)
         if undated:
             return {"items": catalog.assets_undated(store.con(), f, max(0, offset), limit)}
         if not day_from or not day_to:
@@ -129,13 +130,15 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
 
     @app.get("/api/assets/{h}")
     def asset(h: str, kind: Optional[str] = None, camera: Optional[str] = None, source: Optional[int] = None,
-              only: Optional[str] = None, nonpersonal: bool = False):
+              only: Optional[str] = None, nonpersonal: bool = False, hide_versions: bool = False):
         """Metadata, timeline date and every copy of one asset, with its neighbours on the timeline."""
         check_hash(h)
         out = catalog.asset(store.con(), h)
         if out is None:
             raise HTTPException(404, "unknown asset")
-        prev_h, next_h = catalog.neighbours(store.con(), filters(kind, camera, source, only, nonpersonal), h)
+        out["duplicates"] = duplicates.membership(store.con(), h)
+        prev_h, next_h = catalog.neighbours(store.con(),
+                                            filters(kind, camera, source, only, nonpersonal, hide_versions), h)
         out["prev"], out["next"] = prev_h, next_h
         for inst in out["instances"]:
             on_disk = inst["path"] if inst["origin"] == "file" else inst["container"]
@@ -202,6 +205,63 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
                     return {"available": False, "reason": "ExifTool could not read it: %s" % err}
         return {"available": False, "reason": "no copy on disk is reachable now (copies inside archives are "
                                               "not read for raw tags)"}
+
+    # ------------------------------------------------------------ near duplicates (ADR 0011)
+
+    @app.get("/api/duplicates/summary")
+    def duplicates_summary():
+        """Near-duplicate groups, extra versions and the bytes they take; exact copies for comparison."""
+        return duplicates.summary(store.con())
+
+    @app.get("/api/duplicates")
+    def duplicate_groups(sort: str = "date", offset: int = 0, limit: int = Query(30, le=200),
+                         names: Optional[str] = None):
+        """A page of near-duplicate groups (sort: saved, versions, date, distance), versions best first."""
+        try:
+            items = duplicates.groups(store.con(), sort=sort, offset=max(0, offset), limit=limit, names=names)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        return {"items": items}
+
+    @app.get("/api/duplicates/separated")
+    def separated_versions():
+        """Photos the user took out of their group (to undo it)."""
+        return {"items": duplicates.separated(store.con())}
+
+    @app.get("/api/duplicates/of/{h}")
+    def duplicate_group_of(h: str):
+        """The group an asset belongs to."""
+        check_hash(h)
+        g = duplicates.group_of(store.con(), h)
+        if g is None:
+            raise HTTPException(404, "not in a near-duplicate group")
+        return g
+
+    def decision(h, action):
+        check_hash(h)
+        con = store.con()
+        if not con.execute("SELECT 1 FROM main.dup_candidates WHERE hash = ? UNION "
+                           "SELECT 1 FROM main.dup_decisions WHERE hash = ?", (h, h)).fetchone():
+            raise HTTPException(404, "not a near-duplicate candidate")
+        duplicates.decide(con, h, action)
+        return {"duplicates": duplicates.membership(con, h), "group": duplicates.group_of(con, h)}
+
+    @app.post("/api/duplicates/{h}/keep")
+    def keep_version(h: str):
+        """Keep this version instead of the proposed one (stored in memento.db; nothing is deleted)."""
+        return decision(h, "keep")
+
+    @app.post("/api/duplicates/{h}/separate")
+    def separate_version(h: str):
+        """This photo is not the same picture as the rest of its group: take it out."""
+        return decision(h, "separate")
+
+    @app.delete("/api/duplicates/{h}/decision")
+    def reset_decision(h: str):
+        """Forget the user's decision on this photo and go back to the proposal."""
+        return decision(h, None)
+
+    # ------------------------------------------------------------ restoration (ADR 0013)
 
     @app.get("/api/restore")
     def restore_status():

@@ -13,10 +13,13 @@ changes; a new record supersedes it and the old one's status points to the new o
 | [0005](0005-raw-with-jpeg.md) | RAW files are exported together with a JPEG | Accepted |
 | [0006](0006-location-plugins.md) | Places from image content through optional plugins | Accepted |
 | [0007](0007-never-modify-backups.md) | memento never modifies the backups | Accepted |
-| [0008](0008-timeline-date-before-date-fixes.md) | Timeline date before any date fix: content date, else file-name date | Accepted |
+| [0008](0008-timeline-date-before-date-fixes.md) | Timeline date before any date fix: content date, else file-name date | Accepted, amended by 0010 |
 | [0009](0009-catalog-cache-and-local-server.md) | A catalog cache in memento.db, served by a local token-protected server | Accepted |
+| [0010](0010-approximate-date-from-modification-time.md) | Approximate timeline date from the modification time, skipping copy days | Accepted |
+| [0011](0011-near-duplicates-from-dhash.md) | Near duplicates from archivero's dHash, confirmed by date and pixels; best version by quality | Accepted |
 | [0012](0012-local-photo-analysis-with-clip.md) | Local photo analysis with CLIP, served by an optional model worker | Accepted |
 | [0013](0013-on-demand-restoration-on-the-model-worker.md) | On-demand photo restoration from the viewer, run on the model worker | Accepted |
+
 
 Decisions about the media index and non-personal images live in
 [archivero's ADRs](https://github.com/isaacagudo/archivero/tree/main/docs/adr).

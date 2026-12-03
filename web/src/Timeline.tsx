@@ -162,7 +162,13 @@ export function Timeline({ days, filters, onOpen, focus }: Props) {
         <div style={{ height: virt.getTotalSize(), position: "relative" }}>
           {visible.map((v) => {
             const r = rows[v.index];
-            const style = { position: "absolute" as const, top: 0, left: 0, right: 0, transform: `translateY(${v.start}px)` };
+            const style = {
+              position: "absolute" as const,
+              top: 0,
+              left: 0,
+              right: 0,
+              transform: `translateY(${v.start}px)`,
+            };
             if (r.t === "month")
               return (
                 <h2 key={v.key} className="month" style={{ ...style, height: MONTH_H }}>
@@ -198,7 +204,12 @@ export function Timeline({ days, filters, onOpen, focus }: Props) {
                   return (
                     <button
                       key={it.hash}
-                      className={"cell" + (it.hash === focus ? " focus" : "") + (it.nonpersonal ? " nonpersonal" : "")}
+                      className={
+                        "cell" +
+                        (it.hash === focus ? " focus" : "") +
+                        (it.nonpersonal ? " nonpersonal" : "") +
+                        (it.dup === "version" ? " version" : "")
+                      }
                       style={{ height: cell }}
                       onClick={() => onOpen(it.hash)}
                       title={it.date ?? "No date"}
@@ -213,6 +224,16 @@ export function Timeline({ days, filters, onOpen, focus }: Props) {
                       {it.date_source === "filename" && (
                         <span className="badge fn" title="Date taken from the file name">
                           name
+                        </span>
+                      )}
+                      {it.date_source === "mtime" && (
+                        <span className="badge fn" title="Approximate: the oldest modification date of its copies">
+                          ≈ modified
+                        </span>
+                      )}
+                      {it.dup === "version" && (
+                        <span className="badge dup" title="Another version of this picture is kept (near duplicates)">
+                          other version
                         </span>
                       )}
                       {it.nonpersonal && (
@@ -245,10 +266,16 @@ function DensityStrip({ days, current, onJump }: { days: Days; current: string; 
     const ys = [...new Set([...per.keys()].map((m) => m.slice(0, 4)))].sort();
     let mx = 1;
     for (const [n] of per.values()) mx = Math.max(mx, n);
-    return { years: ys.map((y) => ({ y, months: Array.from({ length: 12 }, (_, i) => {
-      const m = `${y}-${String(i + 1).padStart(2, "0")}`;
-      return { m, v: per.get(m) };
-    }) })), max: mx };
+    return {
+      years: ys.map((y) => ({
+        y,
+        months: Array.from({ length: 12 }, (_, i) => {
+          const m = `${y}-${String(i + 1).padStart(2, "0")}`;
+          return { m, v: per.get(m) };
+        }),
+      })),
+      max: mx,
+    };
   }, [days]);
 
   return (

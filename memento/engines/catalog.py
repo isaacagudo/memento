@@ -1,8 +1,9 @@
 """The catalog: what the timeline shows, derived from archivero's media index.
 
 memento reads archivero's ``media`` table and ``media_instances`` view (read-only) and keeps a small cache
-in its own database (``cat_*`` tables): one row per asset with its timeline date (ADR 0008), camera and
-flags, and the sources its copies came from. The cache is rebuilt whenever the inventory changes.
+in its own database (``cat_*`` tables): one row per asset with its timeline date (ADR 0008, ADR 0010), camera
+and flags, and the sources its copies came from, plus the near-duplicate candidates (``duplicates``, ADR 0011).
+The cache is rebuilt whenever the inventory changes, and when the rules that place assets change (``CATALOG_RULES``).
 """
 
 import os
@@ -13,8 +14,20 @@ from collections import defaultdict
 from datetime import datetime
 
 from ..db import get_meta, open_inventory, set_meta
+from . import duplicates
 
 PLACEHOLDER_DAYS = ("01-01",)  # a content date on 1 January at midnight is usually an unset clock
+
+# Bumped whenever the rules that place assets change, so existing catalogs are rebuilt (ADR 0009).
+CATALOG_RULES = "5"  # 3-5: near duplicates (ADR 0011)
+
+# Modification dates (ADR 0010). A modification day is judged by the dated copies saved that day: if most of
+# them were taken on another day, files were copied then, not shot. A day with too few dated copies to judge
+# is trusted, unless very many copies share it.
+COPY_DAY_MIN_EVIDENCE = 3   # dated copies needed to judge a day
+COPY_DAY_MATCH = 0.5        # below this share of dated copies matching their own date, it is a copy day
+MATCH_DAYS = 1              # a modification date this close to the content date "matches"
+BULK_DAY_COPIES = 200       # an unjudged day with this many copies is treated as a copy day
 
 
 def plausible(date):
@@ -45,6 +58,64 @@ def camera_name(make, model):
     return model
 
 
+def local_date(ts):
+    """'YYYY-MM-DD HH:MM:SS' in local time for a modification timestamp, or None."""
+    if ts is None:
+        return None
+    try:
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _ordinal(day):
+    return datetime.strptime(day, "%Y-%m-%d").toordinal()
+
+
+def copy_days(stats):
+    """Modification days that look like copy dates.
+
+    ``stats`` maps a day ('YYYY-MM-DD') to ``[copies, dated, matching]``: how many copies were modified that
+    day, how many of them belong to an asset with a content date, and how many of those were modified within
+    ``MATCH_DAYS`` of that date.
+    """
+    out = set()
+    for day, (copies, dated, matching) in stats.items():
+        if dated >= COPY_DAY_MIN_EVIDENCE:
+            if matching < COPY_DAY_MATCH * dated:
+                out.add(day)
+        elif copies >= BULK_DAY_COPIES:
+            out.add(day)
+    return out
+
+
+def mtime_stats(copies_by_hash, content_dates):
+    """Per-day counts for ``copy_days`` from every copy's modification time.
+
+    ``copies_by_hash`` maps an asset to its copies' modification dates ('YYYY-MM-DD HH:MM:SS' or None);
+    ``content_dates`` maps the assets that have a plausible content date to it.
+    """
+    stats = defaultdict(lambda: [0, 0, 0])
+    for h, mdates in copies_by_hash.items():
+        taken = content_dates.get(h)
+        for md in mdates:
+            if not md:
+                continue
+            st = stats[md[:10]]
+            st[0] += 1
+            if taken:
+                st[1] += 1
+                if abs(_ordinal(md[:10]) - _ordinal(taken[:10])) <= MATCH_DAYS:
+                    st[2] += 1
+    return stats
+
+
+def mtime_date(mdates, skip_days):
+    """Earliest plausible modification date of an asset's copies, ignoring copy days; None if there is none."""
+    ok = sorted(md for md in mdates if md and plausible(md) and md[:10] not in skip_days)
+    return ok[0] if ok else None
+
+
 def filename_date(path):
     from archivero.dates import from_filename
     return from_filename(os.path.basename(path.rstrip("/")))
@@ -52,7 +123,7 @@ def filename_date(path):
 
 def fingerprint(con):
     """Changes whenever archivero adds, re-indexes or re-flags media, or rescans files."""
-    parts = []
+    parts = ["rules=" + CATALOG_RULES]
     for sql in ("SELECT COUNT(*), MAX(indexed_at), SUM(nonpersonal) FROM inv.media",
                 "SELECT COUNT(*), MAX(scanned_at) FROM inv.files",
                 "SELECT COUNT(*), COUNT(full_hash) FROM inv.members"):
@@ -109,20 +180,33 @@ def build(con, log=None):
         "SELECT hash, kind, status, date_taken, date_source, width, height, duration, make, model, "
         "gps_lat, gps_lon, nonpersonal, thumb FROM inv.media").fetchall()
     inst = defaultdict(list)
-    rows = con.execute("SELECT hash, origin, path, container FROM inv.media_instances").fetchall()
-    for h, origin, path, container in rows:
+    mdates = defaultdict(list)
+    oldest = {}
+    rows = con.execute("SELECT hash, origin, path, container, mtime FROM inv.media_instances").fetchall()
+    for h, origin, path, container, mtime in rows:
         inst[h].append((origin, path, container))
-    labels, src_of = _sources(inventory, [(o, p, c) for h, o, p, c in rows], log)
+        mdates[h].append(local_date(mtime))
+        if mtime is not None and (oldest.get(h) is None or mtime < oldest[h]):
+            oldest[h] = mtime
+    labels, src_of = _sources(inventory, [(o, p, c) for h, o, p, c, _ in rows], log)
+    content = {r[0]: r[3] for r in media if r[3] and plausible(r[3])}
+    skip = copy_days(mtime_stats(mdates, content))
 
     out, links = [], set()
+    approx = 0
     for (h, kind, status, taken, taken_src, w, hgt, dur, make, model, lat, lon, np_flag, thumb) in media:
         copies = inst.get(h, [])
         paths = sorted(p for _, p, _ in copies)
-        if taken and plausible(taken):
+        if h in content:
             date, dsrc = taken, taken_src
         else:
             names = sorted(d for d in (filename_date(p) for p in paths) if d)
             date, dsrc = (names[0], "filename") if names else (None, None)
+            if date is None:
+                date = mtime_date(mdates.get(h, ()), skip)
+                if date:
+                    dsrc = "mtime"
+                    approx += 1
         has_gps = lat is not None and lon is not None and not (lat == 0 and lon == 0)
         out.append((h, kind, status, date, date[:10] if date else None, dsrc, int(suspicious(taken)), w, hgt, dur,
                     camera_name(make, model), int(has_gps), int(np_flag or 0), len(copies), int(bool(thumb)),
@@ -139,9 +223,11 @@ def build(con, log=None):
                         [(i, root, label) for i, (root, label) in labels.items()])
         con.executemany("INSERT INTO main.cat_asset_sources VALUES (?, ?)", sorted(links))
         con.executemany("INSERT INTO main.cat_instance_sources VALUES (?, ?)", sorted(src_of.items()))
+        duplicates.build(con, oldest, plausible, log)
         set_meta(con, "catalog_fingerprint", fingerprint(con))
         set_meta(con, "catalog_built_at", time.time())
-    log("Catalog: %d assets, %d sources (%.1f s)." % (len(out), len(labels), time.time() - t0))
+    log("Catalog: %d assets, %d sources, %d placed by a modification date (%d copy days skipped) (%.1f s)."
+        % (len(out), len(labels), approx, len(skip), time.time() - t0))
     return len(out)
 
 
@@ -157,16 +243,21 @@ KINDS = {"photo": ("image", "raw"), "image": ("image",), "raw": ("raw",), "video
 QUEUES = {
     "no_date": "a.date IS NULL",
     "filename_date": "a.date_source = 'filename'",
+    "approx_date": "a.date_source = 'mtime'",
     "suspicious_date": "a.suspicious = 1",
     "no_location": "a.has_gps = 0",
     "unreadable": "a.status <> 'ok'",
+    "near_duplicates": "EXISTS (SELECT 1 FROM main.dup_members d WHERE d.hash = a.hash)",
 }
+# Versions of a near-duplicate group other than the one kept (ADR 0011).
+OTHER_VERSION = "EXISTS (SELECT 1 FROM main.dup_members d WHERE d.hash = a.hash AND d.best = 0)"
 
 
 class Filters:
     """Timeline filters, shared by every query so counts and lists always agree."""
 
-    def __init__(self, kind=None, camera=None, source=None, only=None, nonpersonal=False):
+    def __init__(self, kind=None, camera=None, source=None, only=None, nonpersonal=False, hide_versions=False):
+        self.hide_versions = bool(hide_versions)
         self.kind = kind or None
         self.camera = camera if camera not in (None, "") else None
         self.source = source
@@ -177,6 +268,8 @@ class Filters:
         conds, args = [], []
         if not self.nonpersonal:
             conds.append("a.nonpersonal = 0")
+        if self.hide_versions:
+            conds.append("NOT " + OTHER_VERSION)
         if self.kind:
             kinds = []
             for k in self.kind.split(","):
@@ -205,12 +298,14 @@ class Filters:
         return (" AND ".join(conds) or "1"), args
 
 
-ASSET_COLS = "a.hash, a.kind, a.date, a.date_source, a.width, a.height, a.duration, a.thumb, a.nonpersonal"
+ASSET_COLS = ("a.hash, a.kind, a.date, a.date_source, a.width, a.height, a.duration, a.thumb, a.nonpersonal, "
+              "(SELECT d.best FROM main.dup_members d WHERE d.hash = a.hash)")
+DUP_STATE = {None: None, 1: "kept", 0: "version"}
 
 
 def _item(r):
     return {"hash": r[0], "kind": r[1], "date": r[2], "date_source": r[3], "width": r[4], "height": r[5],
-            "duration": r[6], "thumb": bool(r[7]), "nonpersonal": bool(r[8])}
+            "duration": r[6], "thumb": bool(r[7]), "nonpersonal": bool(r[8]), "dup": DUP_STATE[r[9]]}
 
 
 def days(con, f):
@@ -253,6 +348,8 @@ def summary(con, f):
         inbox[name] = con.execute("SELECT COUNT(*) FROM main.cat_assets a WHERE %s AND %s" % (where, cond),
                                   args).fetchone()[0]
     hidden = con.execute("SELECT COUNT(*) FROM main.cat_assets WHERE nonpersonal = 1").fetchone()[0]
+    versions = con.execute("SELECT COUNT(*) FROM main.cat_assets a WHERE %s AND %s" % (where, OTHER_VERSION),
+                           args).fetchone()[0]
     cameras = [{"name": c, "count": n} for c, n in con.execute(
         "SELECT a.camera, COUNT(*) FROM main.cat_assets a WHERE %s GROUP BY a.camera "
         "ORDER BY a.camera IS NULL, COUNT(*) DESC" % where, args)]
@@ -264,6 +361,7 @@ def summary(con, f):
         "SELECT COUNT(*) FROM main.cat_assets a WHERE %s AND NOT EXISTS "
         "(SELECT 1 FROM main.cat_asset_sources s WHERE s.hash = a.hash)" % where, args).fetchone()[0]
     return {"total": total, "kinds": kinds, "inbox": inbox, "hidden_nonpersonal": hidden,
+            "other_versions": versions, "dup_groups": con.execute("SELECT COUNT(*) FROM main.dup_groups").fetchone()[0],
             "cameras": cameras, "sources": sources, "no_source": no_source,
             "inventory": get_meta(con, "inventory"),
             "root": (con.execute("SELECT value FROM inv.meta WHERE key='root'").fetchone() or [None])[0]}
