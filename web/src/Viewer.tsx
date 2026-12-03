@@ -1,9 +1,11 @@
 // The viewer: a large preview (or the video), every copy with its path and source machine, the normalized
-// metadata from archivero and, when ExifTool is installed, the raw tags.
+// metadata from archivero and, when ExifTool is installed, the raw tags. Photos can be restored with local
+// models and each result compared with the original (Restore.tsx).
 
 import { useEffect, useState } from "react";
-import { api, AssetDetail, Filters, originalUrl, previewUrl, RawTags, thumbUrl } from "./api";
+import { api, AssetDetail, Filters, originalUrl, previewUrl, RawTags, RestoreJob, RestoreModel, thumbUrl } from "./api";
 import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, timestamp } from "./format";
+import { Compare, jobLabel, RestorePanel, Side } from "./Restore";
 
 interface Props {
   hash: string;
@@ -16,6 +18,8 @@ interface Props {
 export function Viewer({ hash, filters, onClose, onGo, onCompare }: Props) {
   const [a, setA] = useState<AssetDetail | null>(null);
   const [error, setError] = useState("");
+  const [cmp, setCmp] = useState<{ job: RestoreJob; label: string; others: Side[] } | null>(null);
+  useEffect(() => setCmp(null), [hash]);
   useEffect(() => {
     let live = true;
     setError("");
@@ -44,6 +48,8 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare }: Props) {
       <div className="stage">
         {m?.kind === "video" ? (
           <video key={hash} src={originalUrl(hash)} poster={thumbUrl(hash)} controls autoPlay={false} />
+        ) : cmp && cmp.job.hash === hash ? (
+          <Compare hash={hash} job={cmp.job} label={cmp.label} others={cmp.others} />
         ) : (
           <img key={hash} src={previewUrl(hash)} alt="" />
         )}
@@ -59,13 +65,39 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare }: Props) {
       </div>
       <aside className="panel">
         {error && <p className="error">{error}</p>}
-        {a && m && <Details a={a} onCompare={onCompare} />}
+        {a && m && (
+          <Details
+            a={a}
+            onCompare={onCompare}
+            selected={cmp?.job ?? null}
+            onSelect={(j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) =>
+              setCmp(
+                j
+                  ? {
+                      job: j,
+                      label: jobLabel(j, models),
+                      others: jobs
+                        .filter((o) => o.status === "done" && o.id !== j.id)
+                        .map((o) => ({ id: o.id, label: jobLabel(o, models) })),
+                    }
+                  : null,
+              )
+            }
+          />
+        )}
       </aside>
     </div>
   );
 }
 
-function Details({ a, onCompare }: { a: AssetDetail; onCompare: (hash: string) => void }) {
+interface DetailsProps {
+  a: AssetDetail;
+  onCompare: (hash: string) => void;
+  selected: RestoreJob | null;
+  onSelect: (j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) => void;
+}
+
+function Details({ a, onCompare, selected, onSelect }: DetailsProps) {
   const m = a.media;
   const flags: string[] = [];
   if (m.nonpersonal) flags.push(`Not personal (${String(m.nonpersonal_why ?? "").replace(/,/g, ", ")})`);
@@ -135,6 +167,15 @@ function Details({ a, onCompare }: { a: AssetDetail; onCompare: (hash: string) =
             See it in Duplicates
           </button>
         </p>
+      )}
+      {(m.kind === "image" || m.kind === "raw") && (
+        <RestorePanel
+          hash={m.hash as string}
+          width={(m.width as number) ?? null}
+          height={(m.height as number) ?? null}
+          selected={selected}
+          onSelect={onSelect}
+        />
       )}
       <h3>{a.instances.length === 1 ? "1 copy" : `${a.instances.length} copies`}</h3>
       <ul className="instances">

@@ -1,0 +1,259 @@
+// Restoration in the viewer (ADR 0013): run a model on this photo, list the runs, and compare a result with the
+// original. Results are new pictures kept by memento; the original is never changed.
+
+import { useEffect, useRef, useState } from "react";
+import { api, previewUrl, RestoreJob, RestoreModel, RestoreStatus, restoredUrl } from "./api";
+
+let statusCache: Promise<RestoreStatus> | null = null;
+function restoreStatus() {
+  if (!statusCache) statusCache = api.restoreStatus().catch((e) => {
+    statusCache = null;
+    throw e;
+  });
+  return statusCache;
+}
+
+export function jobLabel(j: RestoreJob, models: RestoreModel[]): string {
+  const m = models.find((x) => x.id === j.model);
+  const parts = [m ? m.label : j.model ? j.model : "Faces only"];
+  if (j.model) parts[0] += ` x${j.scale}`;
+  if (j.faces && j.model) parts.push("faces");
+  return parts.join(" + ");
+}
+
+interface PanelProps {
+  hash: string;
+  width: number | null;
+  height: number | null;
+  selected: RestoreJob | null;
+  onSelect: (j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) => void;
+}
+
+export function RestorePanel({ hash, width, height, selected, onSelect }: PanelProps) {
+  const [status, setStatus] = useState<RestoreStatus | null>(null);
+  const [jobs, setJobs] = useState<RestoreJob[]>([]);
+  const [error, setError] = useState("");
+  const [model, setModel] = useState("general-x4v3");
+  const [scale, setScale] = useState(2);
+  const [faces, setFaces] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    restoreStatus().then(setStatus, (e) => setError(String(e)));
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    let timer = 0;
+    setJobs([]);
+    const load = () =>
+      api.restorations(hash).then(
+        (items) => {
+          if (!live) return;
+          setJobs(items);
+          if (items.some((j) => j.status === "queued" || j.status === "running")) timer = window.setTimeout(load, 2000);
+        },
+        (e) => live && setError(String(e)),
+      );
+    load();
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [hash, busy]);
+
+  const models = status?.models ?? [];
+  const sr = models.filter((m) => m.kind === "sr" && m.available);
+  const faceModel = models.find((m) => m.kind === "face");
+  const mp = width && height ? (width * height) / 1e6 : 0;
+  const tooLarge = !!status && model !== "" && mp > status.max_megapixels;
+  const maxScale = model === "" ? 1 : (models.find((m) => m.id === model)?.scale ?? 4);
+
+  useEffect(() => {
+    if (model === "") {
+      setScale(1);
+      setFaces(true);
+    } else if (scale > maxScale) setScale(maxScale);
+  }, [model, maxScale, scale]);
+
+  const run = () => {
+    setBusy(true);
+    setError("");
+    api
+      .restore(hash, model || null, scale, faces)
+      .then(
+        () => undefined,
+        (e) => setError(String(e)),
+      )
+      .finally(() => setBusy(false));
+  };
+
+  const remove = (j: RestoreJob) => {
+    if (selected?.id === j.id) onSelect(null, models, jobs);
+    api.deleteRestoration(j.id).then(
+      () => setJobs((js) => js.filter((x) => x.id !== j.id)),
+      (e) => setError(String(e)),
+    );
+  };
+
+  return (
+    <details className="restore" open={jobs.length > 0 || undefined}>
+      <summary>Restore{jobs.length ? ` (${jobs.length})` : ""}</summary>
+      {!status && !error && <p className="muted small">Checking…</p>}
+      {status && !status.available && <p className="muted small">Restoration is off: {status.reason}</p>}
+      {status?.available && (
+        <>
+          <p className="muted small">
+            Runs on {status.where}
+            {status.provider ? ` (${status.provider})` : ""}. The result is a new picture; the original is not changed.
+          </p>
+          <div className="restore-form">
+            <label>
+              Model
+              <select value={model} onChange={(e) => setModel(e.target.value)}>
+                {sr.map((m) => (
+                  <option key={m.id} value={m.id} title={m.licence}>
+                    {m.label}: {m.note}
+                  </option>
+                ))}
+                {faceModel?.available && <option value="">No enlarging (faces only)</option>}
+              </select>
+            </label>
+            <label>
+              Size
+              <select value={scale} onChange={(e) => setScale(Number(e.target.value))} disabled={model === ""}>
+                {[1, 2, 4]
+                  .filter((s) => s <= maxScale)
+                  .map((s) => (
+                    <option key={s} value={s}>
+                      {s === 1 ? "Same size" : `x${s}`}
+                      {width && height ? ` (${width * s} × ${height * s})` : ""}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            {faceModel && (
+              <label className="check" title={`${faceModel.label}: ${faceModel.licence}`}>
+                <input
+                  type="checkbox"
+                  checked={faces}
+                  disabled={!faceModel.available || model === ""}
+                  onChange={(e) => setFaces(e.target.checked)}
+                />
+                Restore faces ({faceModel.note})
+              </label>
+            )}
+            <button className="run" onClick={run} disabled={busy || tooLarge || (sr.length === 0 && !faceModel?.available)}>
+              Run
+            </button>
+            {tooLarge && (
+              <p className="muted small">
+                {mp.toFixed(1)} MP is above {status.max_megapixels} MP: large photos do not need enlarging.
+              </p>
+            )}
+          </div>
+        </>
+      )}
+      {error && <p className="error small">{error}</p>}
+      {jobs.length > 0 && (
+        <ul className="jobs">
+          {jobs.map((j) => (
+            <li key={j.id} className={selected?.id === j.id ? "on" : ""}>
+              <div className="job-head">
+                <strong>{jobLabel(j, models)}</strong>
+                <span className={`state ${j.status}`}>{j.status}</span>
+              </div>
+              <div className="small muted">
+                {j.status === "done" &&
+                  `${j.width} × ${j.height}${j.seconds != null ? ` · ${j.seconds.toFixed(1)} s` : ""}${
+                    j.faces ? ` · ${j.n_faces ?? 0} face${j.n_faces === 1 ? "" : "s"}` : ""
+                  }${j.runner ? ` · ${j.runner}` : ""}`}
+                {j.status === "failed" && j.error}
+              </div>
+              <div className="job-actions">
+                {j.status === "done" && (
+                  <>
+                    <button className="link" onClick={() => onSelect(selected?.id === j.id ? null : j, models, jobs)}>
+                      {selected?.id === j.id ? "Hide comparison" : "Compare"}
+                    </button>
+                    <a className="link" href={restoredUrl(j.id, true)}>
+                      Download
+                    </a>
+                  </>
+                )}
+                {(j.status === "done" || j.status === "failed") && (
+                  <button className="link" onClick={() => remove(j)}>
+                    Delete
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  );
+}
+
+export interface Side {
+  id: number; // 0: the original
+  label: string;
+}
+
+// The left side (the original, or another result) over the chosen result, which sets the size of the box;
+// drag across to move the dividing line.
+export function Compare({ hash, job, label, others }: { hash: string; job: RestoreJob; label: string; others: Side[] }) {
+  const [at, setAt] = useState(50);
+  const [left, setLeft] = useState(0);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => setLeft(0), [job.id]);
+  const move = (clientX: number) => {
+    const r = box.current?.getBoundingClientRect();
+    if (r && r.width) setAt(Math.min(100, Math.max(0, ((clientX - r.left) / r.width) * 100)));
+  };
+  return (
+    <div
+      className="compare"
+      ref={box}
+      onPointerDown={(e) => {
+        if ((e.target as HTMLElement).closest("select, input")) return;
+        (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+        move(e.clientX);
+      }}
+      onPointerMove={(e) => e.buttons && !(e.target as HTMLElement).closest("select, input") && move(e.clientX)}
+    >
+      <img src={restoredUrl(job.id)} alt="Restored" draggable={false} />
+      <img
+        src={left ? restoredUrl(left) : previewUrl(hash)}
+        alt="Left side"
+        draggable={false}
+        className="before"
+        style={{ clipPath: `inset(0 ${100 - at}% 0 0)` }}
+      />
+      <div className="divider" style={{ left: `${at}%` }} />
+      {others.length ? (
+        <select className="tag left" value={left} onChange={(e) => setLeft(Number(e.target.value))} aria-label="Left side">
+          <option value={0}>Original</option>
+          {others.map((o) => (
+            <option key={o.id} value={o.id}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <span className="tag left">Original</span>
+      )}
+      <span className="tag right">{label}</span>
+      <input
+        className="slider"
+        type="range"
+        min={0}
+        max={100}
+        step={0.5}
+        value={at}
+        onChange={(e) => setAt(Number(e.target.value))}
+        aria-label="Divide the two sides"
+      />
+    </div>
+  );
+}

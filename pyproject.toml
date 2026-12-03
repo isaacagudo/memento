@@ -21,7 +21,8 @@ keywords = ["photos", "timeline", "catalog", "backup", "exif", "deduplication"]
 [project.optional-dependencies]
 heif = ["pillow-heif"]
 exiftool = ["pyexiftool>=0.5"]
-all = ["pillow-heif", "pyexiftool>=0.5"]
+restore = ["numpy", "onnxruntime>=1.17", "opencv-python-headless>=4.8"]
+all = ["pillow-heif", "pyexiftool>=0.5", "numpy", "onnxruntime>=1.17", "opencv-python-headless>=4.8"]
 dev = ["pytest", "httpx"]
 
 [project.urls]
@@ -31,7 +32,7 @@ Repository = "https://github.com/isaacagudo/memento"
 memento = "memento.cli:main"
 
 [tool.setuptools]
-packages = ["memento", "memento.api", "memento.engines"]
+packages = ["memento", "memento.api", "memento.engines", "memento.restore"]
 
 [tool.setuptools.package-data]
 memento = ["static/**/*"]

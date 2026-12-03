@@ -1,0 +1,105 @@
+"""The restoration models memento knows: file name, SHA-256, licence and what each one does.
+
+Models are local ONNX files in one folder. memento never downloads them at run time; a file is used only if its
+SHA-256 matches the one recorded here (or, for files rebuilt by scripts/export_restore_models.py with different
+bytes, the one that script recorded in the folder), so a wrong or damaged file is refused instead of producing odd
+pictures.
+"""
+
+import hashlib
+import json
+import os
+import threading
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ModelInfo:
+    id: str
+    kind: str          # "sr" (super-resolution), "face" (face restoration) or "detector"
+    file: str
+    sha256: str
+    label: str
+    licence: str
+    scale: int = 1     # sr: output / input size
+    note: str = ""
+
+
+MODELS = {m.id: m for m in (
+    ModelInfo("general-x4v3", "sr", "realesr-general-x4v3-dn0.5_256.onnx",
+              "52b9ff12b7bfc9d35f6731abecd3e57464407dd05a8475fe3f96742cf09e3530",
+              "Real-ESRGAN general v3", "BSD-3-Clause", 4, "fast and natural, mild noise removal"),
+    ModelInfo("swinir-l", "sr", "SwinIR-L_realx4_128.onnx",
+              "f3cfe132855eda3b8c57725564bf86ef53eb7dfff8d4f6ad8549d0dbb6f7d552",
+              "SwinIR-L", "Apache-2.0", 4, "most detail, slow"),
+    ModelInfo("esrgan-x4plus", "sr", "RealESRGAN_x4plus_128.onnx",
+              "7a0dbc57329d73e830c06e637c36968aa4bbfa3ee9e3f059f14535e4bd1fc234",
+              "Real-ESRGAN x4plus", "BSD-3-Clause", 4, "strong, painterly on noisy photos"),
+    ModelInfo("codeformer", "face", "CodeFormer_w0.7_512.onnx",
+              "452016fa794da6fc159dc2ffa9943dc385545b269dcd95bc84da1bd7f88763ad",
+              "CodeFormer", "S-Lab License 1.0 (non-commercial use only)", 1, "rebuilds faces; may change features"),
+    ModelInfo("yunet", "detector", "face_detection_yunet_2023mar.onnx",
+              "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+              "YuNet face detector", "MIT"),
+)}
+
+FACE_MODEL, DETECTOR = "codeformer", "yunet"
+
+
+class ModelError(Exception):
+    """A model file is missing or is not the expected one."""
+
+
+class ModelDir:
+    """A folder of model files, each checked by SHA-256 once per process."""
+
+    def __init__(self, folder):
+        self.folder = os.path.abspath(os.path.expanduser(folder))
+        self._checked = {}
+        self._lock = threading.Lock()
+
+    def path(self, model_id):
+        """Path of a verified model file; raises ModelError otherwise."""
+        info = MODELS.get(model_id)
+        if info is None:
+            raise ModelError("unknown model %r" % model_id)
+        p = os.path.join(self.folder, info.file)
+        if not os.path.isfile(p):
+            raise ModelError("%s is missing: expected %s" % (info.label, p))
+        st = os.stat(p)
+        key = (p, st.st_size, st.st_mtime)
+        with self._lock:
+            ok = self._checked.get(key)
+            if ok is None:
+                got = sha256_file(p)
+                ok = self._checked[key] = got == info.sha256 or got == self._local_checksums().get(info.file)
+        if not ok:
+            raise ModelError("%s does not match the expected SHA-256; get the file again" % p)
+        return p
+
+    def _local_checksums(self):
+        """Hashes recorded by scripts/export_restore_models.py for files it rebuilt with other bytes."""
+        try:
+            with open(os.path.join(self.folder, "local-checksums.json")) as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def available(self):
+        """{model id: True if its file is present} without hashing (cheap, for status pages)."""
+        return {m.id: os.path.isfile(os.path.join(self.folder, m.file)) for m in MODELS.values()}
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def describe():
+    """Public description of the models, for the API."""
+    return [{"id": m.id, "kind": m.kind, "label": m.label, "licence": m.licence, "scale": m.scale, "note": m.note}
+            for m in MODELS.values() if m.kind != "detector"]

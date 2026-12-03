@@ -142,6 +142,42 @@ export interface RawTags {
   groups?: Record<string, Record<string, unknown>>;
 }
 
+export interface RestoreModel {
+  id: string;
+  kind: "sr" | "face";
+  label: string;
+  licence: string;
+  scale: number;
+  note: string;
+  available: boolean;
+}
+
+export interface RestoreStatus {
+  available: boolean;
+  reason?: string;
+  where?: string;
+  provider?: string;
+  models: RestoreModel[];
+  max_megapixels: number;
+}
+
+export interface RestoreJob {
+  id: number;
+  hash: string;
+  model: string | null;
+  scale: number;
+  faces: boolean;
+  status: "queued" | "running" | "done" | "failed";
+  error: string | null;
+  created: number;
+  finished: number | null;
+  seconds: number | null;
+  n_faces: number | null;
+  width: number | null;
+  height: number | null;
+  runner: string | null;
+}
+
 export interface Filters {
   kind: string;
   camera: string; // "" = any, "-" = no camera
@@ -171,9 +207,9 @@ export function filterParams(f: Filters): URLSearchParams {
   return p;
 }
 
-async function get<T>(path: string, params?: URLSearchParams, method = "GET"): Promise<T> {
+async function get<T>(path: string, params?: URLSearchParams, init?: RequestInit): Promise<T> {
   const q = params && [...params].length ? "?" + params.toString() : "";
-  const r = await fetch(path + q, { credentials: "same-origin", method });
+  const r = await fetch(path + q, { credentials: "same-origin", ...init });
   if (!r.ok) {
     let detail = r.statusText;
     try {
@@ -218,10 +254,21 @@ export const api = {
     get<{ duplicates: Membership; group: DupGroup | null }>(
       action ? `/api/duplicates/${h}/${action}` : `/api/duplicates/${h}/decision`,
       undefined,
-      action ? "POST" : "DELETE",
+      { method: action ? "POST" : "DELETE" },
     ),
+  restoreStatus: () => get<RestoreStatus>("/api/restore"),
+  restorations: (h: string) => get<{ items: RestoreJob[] }>(`/api/assets/${h}/restorations`).then((r) => r.items),
+  restore: (h: string, model: string | null, scale: number, faces: boolean) =>
+    get<RestoreJob>(`/api/assets/${h}/restorations`, undefined, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, scale, faces }),
+    }),
+  deleteRestoration: (id: number) => get<{ deleted: number }>(`/api/restorations/${id}`, undefined, { method: "DELETE" }),
 };
 
 export const thumbUrl = (h: string) => `/api/assets/${h}/thumb`;
 export const previewUrl = (h: string) => `/api/assets/${h}/preview`;
 export const originalUrl = (h: string) => `/api/assets/${h}/original`;
+export const restoredUrl = (id: number, download = false) =>
+  `/api/restorations/${id}/image${download ? "?download=true" : ""}`;

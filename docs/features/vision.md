@@ -55,6 +55,6 @@ memento worker --listen <ip> --port 8766  # optional, on the machine with the GP
 ## Not in this feature
 
 - Face recognition (a non-goal). memento only says whether people are present.
-- Restoration (super-resolution, faces). If added later: on demand, one photo, written as a new derived copy.
+- Restoration (super-resolution, faces): a separate feature, [restore.md](restore.md) (M7).
 - Grouping by place. CLIP groups the same *kind* of place; a second model (DINOv2) with capture time is to be tested
   first.

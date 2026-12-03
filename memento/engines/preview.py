@@ -92,8 +92,9 @@ TRANSPOSE = {2: "FLIP_LEFT_RIGHT", 3: "ROTATE_180", 4: "FLIP_TOP_BOTTOM", 5: "TR
              7: "TRANSVERSE", 8: "ROTATE_90"}
 
 
-def render(data, kind, orientation):
-    """WebP bytes of a preview, PREVIEW_PX on the longest side, orientation applied."""
+def open_image(data, kind, orientation, draft=None):
+    """The picture as a PIL image, upright (orientation applied); RAW files give their largest embedded JPEG.
+    'draft' (a size) lets JPEG decoding skip detail a smaller result does not need."""
     Image = _image_module()
     from PIL import ImageOps
     if kind == "raw":
@@ -111,11 +112,17 @@ def render(data, kind, orientation):
             im = im.transpose(getattr(Image, method))
     else:
         im = Image.open(io.BytesIO(data))
-        if im.format == "JPEG":
-            im.draft("RGB", (PREVIEW_PX, PREVIEW_PX))
+        if draft and im.format == "JPEG":
+            im.draft("RGB", draft)
         im = ImageOps.exif_transpose(im)
     if im.mode not in ("RGB", "RGBA"):
         im = im.convert("RGBA" if "A" in im.getbands() or im.mode == "P" else "RGB")
+    return im
+
+
+def render(data, kind, orientation):
+    """WebP bytes of a preview, PREVIEW_PX on the longest side, orientation applied."""
+    im = open_image(data, kind, orientation, draft=(PREVIEW_PX, PREVIEW_PX))
     im.thumbnail((PREVIEW_PX, PREVIEW_PX))
     buf = io.BytesIO()
     im.save(buf, "WEBP", quality=PREVIEW_QUALITY)

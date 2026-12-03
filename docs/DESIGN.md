@@ -15,7 +15,8 @@ record in [adr/](adr/). Read only what the task at hand needs.
 
 **Non-goals**
 
-- Not a photo editor: no crops, filters or retouching.
+- Not a photo editor: no crops, filters or manual retouching. The optional restoration (M7) only makes new,
+  enlarged copies with local models, never changing the original.
 - Not a long-term photo manager: once the library is clean, Synology Photos, Immich or digiKam take over.
 - No accounts and no face recognition in the first versions. Cloud services are optional plugins, off by default.
 
@@ -94,6 +95,8 @@ memento init --from inventory.db      # link memento.db to an existing archivero
 memento init --folder ~/Pictures      # no inventory yet: runs archivero's media scan first (M1)
 memento serve                         # start the local server and open the browser (M1)
 memento duplicates [--radius N]       # near-duplicate counts, numbers only, to tune the thresholds (M2)
+memento serve --worker http://<mac>:8766   # restoration on a model worker (M7)
+memento worker --models <folder> --listen <ip> --provider coreml   # on the faster machine (M7)
 memento export --to /volume1/homes/isaac/Photos [--dry-run]
 memento undo <batch>                  # also available in the UI
 ```
@@ -105,11 +108,14 @@ it. Every list takes the same filters: `kind`, `camera`, `source`, `only` (an in
 `hide_versions`. M2 adds `/api/duplicates` (groups, `sort=saved|versions|date`), `/api/duplicates/summary`,
 `/api/duplicates/of/<hash>`, `/api/duplicates/separated`, and the first writes, to `memento.db` only:
 `POST /api/duplicates/<hash>/keep`, `POST /api/duplicates/<hash>/separate`, `DELETE /api/duplicates/<hash>/decision`.
+Restoration (M7) adds `/api/restore`, `/api/assets/<hash>/restorations` (`GET`, `POST`) and
+`/api/restorations/<id>/image` (`GET`) and `/api/restorations/<id>` (`DELETE`).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
-near duplicates, previews and raw tags, `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
+near duplicates, previews, raw tags and restoration runs, `restore/` with the restoration models, engine and worker,
+`plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
 `memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
-tree), `scripts/` (`demo_library.py`, a demo collection), `docs/`.
+tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.py`, the restoration models), `docs/`.
 
 ## Features
 
@@ -121,6 +127,7 @@ tree), `scripts/` (`demo_library.py`, a demo collection), `docs/`.
 | User interface: timeline, viewer, inbox, fixers, map | [features/interface.md](features/interface.md) |
 | Writing metadata and exporting | [features/export.md](features/export.md) |
 | Photo analysis: weak photos, subjects, similar pictures (optional, local CLIP) | [features/vision.md](features/vision.md) |
+| Photo restoration: enlarge old photos and restore faces from the viewer (optional, local models) | [features/restore.md](features/restore.md) |
 
 ## Privacy and performance
 
@@ -131,6 +138,8 @@ tree), `scripts/` (`demo_library.py`, a demo collection), `docs/`.
   blurred locally first ([ADR 0006](adr/0006-location-plugins.md)).
 - Photo analysis runs on local model files; the optional model worker listens only on a private interface with a
   token, and only thumbnails travel to it ([ADR 0012](adr/0012-local-photo-analysis-with-clip.md)).
+- Restoration sends one decoded photo at a time to that worker, which keeps nothing; results are new files in
+  `<memento.db>.restored/` ([ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)).
 - The interface stays responsive with 100,000+ pictures: the timeline is virtualized and the API pages by date range.
 - Thumbnails come from archivero's cache; 1,600 px previews are rendered on first view and cached.
 - Videos are streamed with HTTP range requests; ExifTool runs as one persistent process (`-stay_open`).
@@ -155,6 +164,10 @@ before any fix is possible.
 7. **M6 — Photo analysis** (optional extra, independent of M2–M5): weak-photo queue, subject filters and similar
    pictures from CLIP embeddings, with an optional model worker on a faster machine
    ([features/vision.md](features/vision.md), [ADR 0012](adr/0012-local-photo-analysis-with-clip.md)).
+8. **M7 — Photo restoration** (optional extra, independent of M2–M6): from the viewer, enlarge a photo with a choice
+   of models and restore its faces, on the model worker or locally; results are compared side by side and kept as
+   new copies ([features/restore.md](features/restore.md),
+   [ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)).
 
 ## Open questions
 
