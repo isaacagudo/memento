@@ -29,9 +29,9 @@ photos because he cannot trust his memory. memento does the same with photos who
 | 🗓️ **One timeline** | Every photo and video from every backup, by year, month and day, with a density strip to jump around. Virtualized, so large collections scroll smoothly | ✅ M1 |
 | 📍 **Every copy located** | Identical copies are one picture: the viewer lists every path and archive that holds it, and the **machine it came from** (*"Windows XP, probably a Dell laptop"*) | ✅ M1 |
 | 🧹 **Only your photos** | Icons, wallpapers, sample pictures and web caches that [archivero](https://github.com/isaacagudo/archivero) flagged are hidden, one click away | ✅ M1 |
-| 📥 **Problems inbox** | No date, date only in the file name, suspicious dates (cameras that were never set), no location, unreadable files | ✅ M1 (counts) |
+| 📥 **Problems inbox** | No date, date only in the file name, approximate date from the modification time, suspicious dates (cameras that were never set), no location, unreadable files | ✅ M1 (counts) |
 | 🔍 **All the metadata** | Normalized fields side by side with the raw EXIF, QuickTime and XMP tags (ExifTool) | ✅ M1 |
-| 👯 **Near duplicates** | The same picture resized or recompressed by WhatsApp, Facebook or e-mail, with the best version chosen and the best metadata merged | M2 |
+| 👯 **Near duplicates** | The same picture resized or recompressed by WhatsApp, Facebook or e-mail, side by side: the full-resolution original is kept, the best metadata merged, and you can choose otherwise | ✅ M2 |
 | 🕰️ **Dates fixed in batches** | From file names, folders, neighbouring photos and camera clock offsets, always previewed and undoable | M3 |
 | 📦 **A clean library** | `YYYY/MM/` by date, deduplicated, tags written with ExifTool and verified, RAW kept with a JPEG | M3 |
 | 🗺️ **Places** | GPS from photos of the same event, GPX tracks, a map, and optional plugins that read clues in the picture | M4 |
@@ -46,8 +46,13 @@ photos because he cannot trust his memory. memento does the same with photos who
   <img src="docs/img/viewer.png" alt="memento viewer: large preview, every copy and its metadata" width="820">
 </p>
 
+<p align="center">
+  <img src="docs/img/duplicates.png" alt="memento duplicates: four versions of one picture side by side, the original kept" width="820">
+</p>
+
 <sub>Screenshots from the demo collection (`scripts/demo_library.py`): drawn landscapes with real EXIF dates, cameras
-and GPS, spread over a NAS, an old laptop, a backup folder and a zip.</sub>
+and GPS, spread over a NAS, an old laptop, a backup folder and a zip, with copies reduced for the web, sent by
+WhatsApp or re-saved in an editor.</sub>
 
 ## 🚀 Quick start
 
@@ -65,6 +70,7 @@ memento init --from /path/to/nas.db
 memento init --folder ~/Pictures
 
 memento serve                                    # opens http://127.0.0.1:8765
+memento duplicates                               # near-duplicate counts (numbers only)
 ```
 
 Want to try it without your own photos? `python scripts/demo_library.py /tmp/memento-demo` draws a small
@@ -89,14 +95,20 @@ flowchart LR
   a 320 px thumbnail and a perceptual hash. memento only reads its results, so opening the timeline takes seconds.
 - **Assets, not files.** One picture is one asset, however many copies the backups hold; every decision is attached
   to the asset.
-- **Evidence, not guesses.** Each date says where it came from: the photo itself, or a date in a file name
-  ([ADR 0008](docs/adr/0008-timeline-date-before-date-fixes.md)).
+- **Near duplicates by looks, confirmed by evidence.** Resized and recompressed versions are found from archivero's
+  perceptual hash, then confirmed by aspect ratio, colours and the date inside the file, so the frames of a burst
+  stay apart. The full-resolution camera original is kept; the others are only left out of the export
+  ([ADR 0011](docs/adr/0011-near-duplicates-from-dhash.md)).
+- **Evidence, not guesses.** Each date says where it came from: the photo itself, a date in a file name, or, marked
+  as approximate, the oldest modification date of its copies, skipping days when files were only copied
+  ([ADR 0008](docs/adr/0008-timeline-date-before-date-fixes.md), [ADR 0010](docs/adr/0010-approximate-date-from-modification-time.md)).
 
 ## 🛡️ Safety promise
 
 - memento **never writes to a source file** or to archivero's database: the inventory is opened read-only, and
   `memento.db` cannot be created inside the backups.
-- Every correction (from M3) is a row in `memento.db`, grouped in batches that can be undone until export.
+- Every correction (from M3) is a row in `memento.db`, grouped in batches that can be undone until export. Choosing
+  which version of a near duplicate to keep (M2) is a row too, and nothing is ever deleted.
 - Metadata is written only into the **exported copies**, and checked by reading it back.
 - The server listens on **127.0.0.1 only**, with a random token in the URL it opens. No telemetry; cloud services
   for places are optional plugins, off by default.
@@ -107,7 +119,7 @@ flowchart LR
 |---|---|---|
 | M0 | Media index inside archivero: metadata, thumbnails, perceptual hashes, non-personal flags | ✅ |
 | M1 | Read-only timeline: `memento init`, `memento serve`, viewer, problems inbox (counts) | ✅ |
-| M2 | Near duplicates, best version, comparison view | |
+| M2 | Near duplicates, best version, comparison view | ✅ |
 | M3 | Date fixer with preview and undo, camera offsets, export with tags, checked against Synology Photos | |
 | M4 | Events, places, GPX, map, location plugins with face blurring | |
 | M5 | Desktop wrapper, Windows, translations | |

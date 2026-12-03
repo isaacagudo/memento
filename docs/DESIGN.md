@@ -55,7 +55,7 @@ every decision is attached to the asset.
 | Batch | A group of edits accepted together; the unit of undo | memento `batches` |
 | Event | Assets close in time and place, from the same source or camera | memento `events` |
 | Scene | A part of an event with no long time gap and similar pictures; the unit for location services | memento `scenes` |
-| Duplicate group | Assets that are the same picture (identical, or resized/recompressed) with the chosen best version | memento `dup_groups` |
+| Duplicate group | Assets that are the same picture resized or recompressed, with the chosen best version ([ADR 0011](adr/0011-near-duplicates-from-dhash.md)); identical files are already one asset | memento `dup_groups`, `dup_members` (cache), `dup_decisions` (the user's choices) |
 | Place | A named location (bookmark), reusable for geotagging | memento `places` |
 | Export | A run that wrote the clean library, with what went where | memento `exports` |
 | Catalog cache | Per asset: timeline date, camera, flags and source machines, rebuilt from the inventory | memento `cat_*` ([ADR 0009](adr/0009-catalog-cache-and-local-server.md)) |
@@ -66,8 +66,9 @@ unknown major version. ([ADR 0002](adr/0002-archivero-dependency.md))
 
 The **effective value** of a field is the latest accepted edit, else the best candidate, else the value read from the
 file. The timeline, the map and the export all use effective values. Until date candidates exist (M3), the timeline
-places an asset by the date in its content, else by a date in a copy's file name, else under "No date"
-([ADR 0008](adr/0008-timeline-date-before-date-fixes.md)).
+places an asset by the date in its content, else by a date in a copy's file name, else by the earliest modification
+date of its copies, skipping days when files were only copied (shown as approximate), else under "No date"
+([ADR 0008](adr/0008-timeline-date-before-date-fixes.md), [ADR 0010](adr/0010-approximate-date-from-modification-time.md)).
 
 ## Architecture
 
@@ -92,6 +93,7 @@ interface shipped inside the wheel, so users install with one `pip install memen
 memento init --from inventory.db      # link memento.db to an existing archivero inventory (M1)
 memento init --folder ~/Pictures      # no inventory yet: runs archivero's media scan first (M1)
 memento serve                         # start the local server and open the browser (M1)
+memento duplicates [--radius N]       # near-duplicate counts, numbers only, to tune the thresholds (M2)
 memento export --to /volume1/homes/isaac/Photos [--dry-run]
 memento undo <batch>                  # also available in the UI
 ```
@@ -99,10 +101,13 @@ memento undo <batch>                  # also available in the UI
 **Local API** (M1, all `GET`, documented at `/docs` while the server runs): `/api/summary` (totals, inbox counts,
 cameras, sources), `/api/days` (assets per day), `/api/assets?from=&to=` or `?undated=true` (one page of the
 timeline), `/api/assets/<hash>` (viewer data and neighbours), and `/thumb`, `/preview`, `/original`, `/tags` under
-it. Every list takes the same filters: `kind`, `camera`, `source`, `only` (an inbox queue) and `nonpersonal`.
+it. Every list takes the same filters: `kind`, `camera`, `source`, `only` (an inbox queue), `nonpersonal` and
+`hide_versions`. M2 adds `/api/duplicates` (groups, `sort=saved|versions|date`), `/api/duplicates/summary`,
+`/api/duplicates/of/<hash>`, `/api/duplicates/separated`, and the first writes, to `memento.db` only:
+`POST /api/duplicates/<hash>/keep`, `POST /api/duplicates/<hash>/separate`, `DELETE /api/duplicates/<hash>/decision`.
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
-previews and raw tags, `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
+near duplicates, previews and raw tags, `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
 `memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
 tree), `scripts/` (`demo_library.py`, a demo collection), `docs/`.
 
@@ -140,7 +145,8 @@ before any fix is possible.
    perceptual hashes, non-personal flags. Resumable, tested on the demo tree. Done (archivero schema 2).
 2. **M1 — Read-only timeline:** `memento init`, `memento serve`, timeline, viewer with instances and metadata,
    problems inbox (counts only). Done: see [features/interface.md](features/interface.md#what-m1-ships).
-3. **M2 — Duplicates:** near-duplicate groups, best-version choice, comparison view.
+3. **M2 — Duplicates:** near-duplicate groups, best-version choice, comparison view. Done: see
+   [features/duplicates.md](features/duplicates.md#what-m2-ships) and [ADR 0011](adr/0011-near-duplicates-from-dhash.md).
 4. **M3 — Dates and export:** date candidates, date fixer with preview and undo, camera offsets, export by date with
    tags, ExifTool writing and verification. First end-to-end release, checked against a real Synology Photos library.
 5. **M4 — Places:** events and scenes, geotagging from siblings, GPX import, map view, time zones from location;

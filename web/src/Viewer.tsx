@@ -3,16 +3,17 @@
 
 import { useEffect, useState } from "react";
 import { api, AssetDetail, Filters, originalUrl, previewUrl, RawTags, thumbUrl } from "./api";
-import { bytes, DATE_SOURCES, dateLabel, duration, timestamp } from "./format";
+import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, timestamp } from "./format";
 
 interface Props {
   hash: string;
   filters: Filters;
   onClose: () => void;
   onGo: (hash: string) => void;
+  onCompare: (hash: string) => void;
 }
 
-export function Viewer({ hash, filters, onClose, onGo }: Props) {
+export function Viewer({ hash, filters, onClose, onGo, onCompare }: Props) {
   const [a, setA] = useState<AssetDetail | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -58,17 +59,20 @@ export function Viewer({ hash, filters, onClose, onGo }: Props) {
       </div>
       <aside className="panel">
         {error && <p className="error">{error}</p>}
-        {a && m && <Details a={a} />}
+        {a && m && <Details a={a} onCompare={onCompare} />}
       </aside>
     </div>
   );
 }
 
-function Details({ a }: { a: AssetDetail }) {
+function Details({ a, onCompare }: { a: AssetDetail; onCompare: (hash: string) => void }) {
   const m = a.media;
   const flags: string[] = [];
   if (m.nonpersonal) flags.push(`Not personal (${String(m.nonpersonal_why ?? "").replace(/,/g, ", ")})`);
-  if (m.status !== "ok") flags.push(`Not fully read: ${m.status}${m.missing ? ` (missing ${m.missing})` : ""}${m.error ? `: ${m.error}` : ""}`);
+  if (m.status !== "ok")
+    flags.push(
+      `Not fully read: ${m.status}${m.missing ? ` (missing ${m.missing})` : ""}${m.error ? `: ${m.error}` : ""}`,
+    );
   if (a.suspicious) flags.push("Suspicious date in the content");
 
   const rows: [string, string][] = [];
@@ -77,15 +81,26 @@ function Details({ a }: { a: AssetDetail }) {
   };
   add("Kind", m.kind);
   add("Format", m.format);
-  add("Size", m.width && m.height ? `${m.width} × ${m.height} px, ${bytes(m.size as number)}` : bytes(m.size as number));
+  add(
+    "Size",
+    m.width && m.height ? `${m.width} × ${m.height} px, ${bytes(m.size as number)}` : bytes(m.size as number),
+  );
   if (m.duration) add("Duration", duration(m.duration as number));
   add("Codecs", [m.video_codec, m.audio_codec].filter(Boolean).join(" / "));
   add("Camera", a.camera);
   add("Serial", m.serial);
   add("Lens", m.lens);
   add("Software", m.software);
-  if (m.date_taken) add("Date in the file", `${m.date_taken}${m.date_offset ? ` ${m.date_offset}` : ""} (${DATE_SOURCES[m.date_source as string] ?? m.date_source})`);
-  if (a.has_gps) add("GPS", `${(m.gps_lat as number).toFixed(5)}, ${(m.gps_lon as number).toFixed(5)}${m.gps_alt != null ? `, ${Math.round(m.gps_alt as number)} m` : ""}`);
+  if (m.date_taken)
+    add(
+      "Date in the file",
+      `${m.date_taken}${m.date_offset ? ` ${m.date_offset}` : ""} (${DATE_SOURCES[m.date_source as string] ?? m.date_source})`,
+    );
+  if (a.has_gps)
+    add(
+      "GPS",
+      `${(m.gps_lat as number).toFixed(5)}, ${(m.gps_lon as number).toFixed(5)}${m.gps_alt != null ? `, ${Math.round(m.gps_alt as number)} m` : ""}`,
+    );
   add("Orientation", m.orientation && m.orientation !== 1 ? m.orientation : null);
   add("dHash", m.dhash);
   add("Content hash", m.hash);
@@ -94,16 +109,34 @@ function Details({ a }: { a: AssetDetail }) {
     <>
       <h2 className="vdate">{dateLabel(a.date, a.date_source)}</h2>
       <p className="muted small">
-        {a.date ? `Placed by ${DATE_SOURCES[a.date_source ?? ""] ?? a.date_source}` : "No date in the content or in any file name"}
+        {a.date
+          ? `Placed by ${PLACED_BY[a.date_source ?? ""] ?? DATE_SOURCES[a.date_source ?? ""] ?? a.date_source}`
+          : "No date in the content, in any file name or in a usable modification date"}
       </p>
       {flags.map((f) => (
         <p key={f} className="flag">
           {f}
         </p>
       ))}
-      <h3>
-        {a.instances.length === 1 ? "1 copy" : `${a.instances.length} copies`}
-      </h3>
+      {a.duplicates.group && (
+        <p className="dupnote">
+          {a.duplicates.best
+            ? `Near duplicate: the version kept out of ${a.duplicates.versions}.`
+            : `Near duplicate: another version of this picture is kept (${a.duplicates.versions} versions).`}{" "}
+          <button className="link" onClick={() => onCompare(m.hash as string)}>
+            Compare versions
+          </button>
+        </p>
+      )}
+      {!a.duplicates.group && a.duplicates.decision === "separate" && (
+        <p className="dupnote">
+          You took this photo out of its group of near duplicates.{" "}
+          <button className="link" onClick={() => onCompare(m.hash as string)}>
+            See it in Duplicates
+          </button>
+        </p>
+      )}
+      <h3>{a.instances.length === 1 ? "1 copy" : `${a.instances.length} copies`}</h3>
       <ul className="instances">
         {a.instances.map((i) => (
           <li key={i.path} className={i.online ? "" : "offline"}>

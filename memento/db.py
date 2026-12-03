@@ -10,7 +10,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 1                 # memento.db
+SCHEMA_VERSION = 2                 # memento.db (2: near duplicates and their decisions)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -22,9 +22,9 @@ CREATE TABLE IF NOT EXISTS cat_assets (
     hash        TEXT PRIMARY KEY,  -- archivero media.hash (BLAKE2b-160)
     kind        TEXT,              -- image | raw | video
     status      TEXT,              -- ok | partial | error (archivero)
-    date        TEXT,              -- timeline date 'YYYY-MM-DD HH:MM:SS' (ADR 0008), NULL: no date
+    date        TEXT,              -- timeline date 'YYYY-MM-DD HH:MM:SS' (ADR 0008, 0010), NULL: no date
     day         TEXT,              -- 'YYYY-MM-DD' of date
-    date_source TEXT,              -- exif_original | ... | quicktime | video_utc | filename
+    date_source TEXT,              -- exif_original | ... | quicktime | video_utc | filename | mtime
     suspicious  INTEGER DEFAULT 0, -- content date looks like a placeholder or is impossible
     width       INTEGER,
     height      INTEGER,
@@ -54,6 +54,48 @@ CREATE INDEX IF NOT EXISTS idx_cat_asset_sources ON cat_asset_sources(source_id)
 CREATE TABLE IF NOT EXISTS cat_instance_sources (
     path      TEXT PRIMARY KEY,    -- media_instances.path
     source_id INTEGER NOT NULL
+);
+
+-- Near duplicates (engines/duplicates.py, ADR 0011). dup_candidates and dup_pairs are part of the catalog cache;
+-- dup_groups and dup_members are recomputed from them and from dup_decisions, the user's choices, which are kept.
+CREATE TABLE IF NOT EXISTS dup_candidates (
+    hash     TEXT PRIMARY KEY,
+    date     TEXT,                 -- content date, when plausible
+    pixels   INTEGER,
+    original INTEGER,              -- camera original: camera make/model and no editing software
+    metadata INTEGER,              -- 0-3: content date, GPS, camera
+    size     INTEGER,
+    oldest   REAL,                 -- earliest modification time of its copies
+    names    TEXT                  -- file names of its copies, without folder or extension, one per line
+);
+CREATE TABLE IF NOT EXISTS dup_pairs (
+    a        TEXT NOT NULL,
+    b        TEXT NOT NULL,
+    distance INTEGER,              -- dHash bits that differ
+    PRIMARY KEY (a, b)
+);
+CREATE TABLE IF NOT EXISTS dup_groups (
+    id       INTEGER PRIMARY KEY,
+    best     TEXT,                 -- the version kept
+    members  INTEGER,
+    saved    INTEGER,              -- bytes of the other versions
+    day      TEXT,
+    date     TEXT,                 -- timeline date of the kept version
+    distance INTEGER,              -- largest dHash distance of a pair in the group
+    same_name INTEGER              -- one file name is shared by a copy of every version
+);
+CREATE TABLE IF NOT EXISTS dup_members (
+    hash     TEXT PRIMARY KEY,
+    grp      INTEGER NOT NULL,
+    rank     INTEGER,              -- 0 = best
+    best     INTEGER,
+    reason   TEXT                  -- on the best: why it was chosen
+);
+CREATE INDEX IF NOT EXISTS idx_dup_members_grp ON dup_members(grp);
+CREATE TABLE IF NOT EXISTS dup_decisions (
+    hash       TEXT PRIMARY KEY,
+    action     TEXT NOT NULL CHECK (action IN ('keep', 'separate')),
+    decided_at REAL
 );
 """
 
@@ -141,11 +183,32 @@ def set_meta(con, key, value):
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(value)))
 
 
+# Cache tables whose columns changed during development: dropped and recreated when a column is missing (they hold
+# nothing but derived data; the catalog rules version makes the catalog rebuild them).
+CACHE_TABLES = ("dup_candidates", "dup_pairs", "dup_groups", "dup_members")
+
+
+def _columns(con, table, schema="main"):
+    return [r[1] for r in con.execute("PRAGMA %s.table_info(%s)" % (schema, table))]
+
+
+def _drop_stale_cache(con):
+    """Cache tables with another layout than SCHEMA are dropped: the catalog rebuild fills them again."""
+    ref = sqlite3.connect(":memory:")
+    ref.executescript(SCHEMA)
+    for table in CACHE_TABLES:
+        cols = _columns(con, table)
+        if cols and cols != _columns(ref, table):
+            con.execute("DROP TABLE main.%s" % table)
+    ref.close()
+
+
 def _open_main(db_path):
     con = sqlite3.connect(file_uri(db_path), uri=True, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
+    _drop_stale_cache(con)
     con.executescript(SCHEMA)
     v = get_meta(con, "schema_version")
     if v is None:
@@ -155,6 +218,11 @@ def _open_main(db_path):
     elif int(v) > SCHEMA_VERSION:
         con.close()
         raise InventoryError("%s was created by a newer memento (schema %s)." % (db_path, v))
+    elif int(v) < SCHEMA_VERSION:
+        # Every change so far only adds tables (created above); the catalog rules version makes
+        # the cache rebuild itself.
+        set_meta(con, "schema_version", SCHEMA_VERSION)
+        con.commit()
     return con
 
 

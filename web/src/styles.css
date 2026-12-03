@@ -108,6 +108,8 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
 .badge.raw { left: 4px; bottom: 4px; }
 .badge.fn { left: 4px; top: 4px; background: rgba(61, 107, 140, 0.85); }
 .badge.np { right: 4px; top: 4px; background: rgba(120, 110, 100, 0.85); }
+.cell .badge.dup { right: 4px; bottom: 4px; background: rgba(150, 95, 30, 0.88); }
+.cell.version img { opacity: 0.7; }
 .day .badge.warn { background: var(--warn-soft); color: var(--warn); }
 
 .density {
@@ -171,3 +173,52 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
   .panel { width: auto; max-height: 45vh; border-left: 0; border-top: 1px solid var(--line); }
   .stage img, .stage video { max-height: 55vh; }
 }
+
+/* Tabs */
+.tabs { display: flex; gap: 2px; background: var(--bg); border-radius: 8px; padding: 2px; }
+.tabs button { border: 0; background: none; padding: 4px 12px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+.tabs button.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); }
+
+/* Near duplicates (ADR 0011) */
+.dupnote { background: var(--accent-soft); padding: 6px 8px; border-radius: 6px; margin: 6px 0; }
+.dups { flex: 1; overflow-y: auto; padding: 12px 20px 40px; }
+.dups-head { display: flex; gap: 24px; align-items: flex-start; justify-content: space-between; }
+.dups-head h2 { margin: 4px 0; font-size: 20px; }
+.dups-head p { margin: 4px 0; max-width: 70em; }
+.dups-head label { display: flex; gap: 6px; align-items: center; color: var(--muted); white-space: nowrap; }
+.dups-head select { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 3px 6px; }
+.group { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; margin: 16px 0; padding: 12px 14px; }
+.group.pinned { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.group > header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; margin-bottom: 10px; }
+.group .why { margin-left: auto; color: var(--muted); }
+.group .why b { color: var(--ink); font-weight: 600; }
+.cmp { display: grid; column-gap: 12px; overflow-x: auto; }
+.cmp .lbl { color: var(--muted); font-size: 12px; padding: 4px 0; border-top: 1px solid var(--line); }
+.cmp .lbl:first-child { border-top: 0; }
+.cmp .val { padding: 4px 6px; border-top: 1px solid var(--line); font-size: 13px; word-break: break-word; }
+.cmp .val.best, .cmp .ver.best { background: var(--accent-soft); }
+.cmp .val.good { font-weight: 600; }
+.cmp .ver { padding: 6px; border-radius: 8px 8px 0 0; }
+.cmp .thumb { display: block; width: 100%; aspect-ratio: 4 / 3; border: 0; padding: 0; background: var(--cell); border-radius: 6px; overflow: hidden; cursor: zoom-in; display: grid; place-items: center; }
+.cmp .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.vhead { display: flex; justify-content: space-between; align-items: center; margin: 6px 0 4px; font-weight: 600; }
+.badge.kept { background: var(--accent); color: var(--panel); }
+.badge.other { background: var(--cell); color: var(--muted); }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.actions button:not(.link) {
+  border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 12px;
+}
+.actions button:not(.link):hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.actions .link { font-size: 12px; }
+.merged { margin: 10px 0 0; color: var(--muted); }
+.merged b { color: var(--ink); }
+.more { display: block; margin: 16px auto; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 14px; cursor: pointer; }
+.separated h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.sep-list { display: flex; flex-wrap: wrap; gap: 10px; }
+.sep { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.sep .thumb { width: 120px; height: 90px; border: 0; padding: 0; background: var(--cell); border-radius: 6px; overflow: hidden; cursor: zoom-in; }
+.sep .thumb img { width: 100%; height: 100%; object-fit: cover; }
+.dups-ctl { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.badge.samename { background: var(--accent-soft); color: var(--accent); margin-left: 6px; }
+.group.dissolved { opacity: 0.8; }
+.group.dissolved > header { gap: 8px; }

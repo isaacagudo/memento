@@ -20,18 +20,20 @@ The timeline is the home screen; every other view opens from a selection on it. 
 ## What M1 ships
 
 The first version only reads ([ADR 0008](../adr/0008-timeline-date-before-date-fixes.md),
-[ADR 0009](../adr/0009-catalog-cache-and-local-server.md)).
+[ADR 0009](../adr/0009-catalog-cache-and-local-server.md),
+[ADR 0010](../adr/0010-approximate-date-from-modification-time.md)).
 
 - **Timeline.** Months, then days, then square thumbnails from archivero's cache. Only the visible rows exist in
   the page (TanStack Virtual) and assets are fetched one month at a time, so 100,000+ pictures scroll smoothly.
   Assets without a date come last under "No date", ordered by folder. Small badges mark videos (with their
-  length), RAW files, dates taken from a file name, and non-personal pictures when they are shown.
+  length), RAW files, dates taken from a file name, approximate dates taken from a modification date ("≈ modified"),
+  and non-personal pictures when they are shown.
 - **Density strip.** One row per year down the right side, one bar per month whose length grows with the number of
   assets; months with suspicious dates are red. Clicking a year or a month jumps to it.
 - **Filters.** Kind (photos, RAW, videos), camera, source machine, "No date", "No GPS", and "Show non-personal"
   (archivero's flag, [ADR 0006](https://github.com/isaacagudo/archivero/blob/main/docs/adr/0006-non-personal-images.md));
   non-personal pictures are hidden by default. Every count follows the filters.
-- **Problems inbox (counts).** No date, date from the file name only, suspicious date (1 January at midnight or an
+- **Problems inbox (counts).** No date, date from the file name only, approximate date (modification date), suspicious date (1 January at midnight or an
   impossible value), no location, not fully read by archivero. Clicking a queue filters the timeline to it; fixing
   comes with M3.
 - **Sources.** The machines and profiles archivero recognized (for example "Windows system drive (probably Windows
@@ -43,6 +45,15 @@ The first version only reads ([ADR 0008](../adr/0008-timeline-date-before-date-f
   the timeline with the same filters; Esc closes. The open asset is in the URL (`#asset=<hash>`).
 
 Not in M1: selections, batches and every view that changes something.
+
+## What M2 adds
+
+- **Duplicates view**, a tab next to the timeline: each group of near duplicates side by side, the version kept
+  and why, the merged metadata, and the buttons to keep another version or take a photo out of its group
+  ([features/duplicates.md](duplicates.md#what-m2-ships), [ADR 0011](../adr/0011-near-duplicates-from-dhash.md)).
+  The view is in the URL too (`#view=duplicates`, `&group=<hash>` to show one group first).
+- **Timeline:** an "other version" badge, and the filter "Hide other versions". **Inbox:** "Near duplicates".
+  **Viewer:** whether this is the kept version, with a link to compare.
 
 Selections work everywhere: click, shift-click a range, or lasso a day or an event on the timeline. Every action on a
 selection becomes one batch that can be undone from a history panel.

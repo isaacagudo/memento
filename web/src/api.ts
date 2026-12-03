@@ -12,6 +12,7 @@ export interface Item {
   duration: number | null;
   thumb: boolean;
   nonpersonal: boolean;
+  dup: "kept" | "version" | null; // near duplicates (ADR 0011)
 }
 
 export interface Source {
@@ -26,6 +27,8 @@ export interface Summary {
   kinds: Partial<Record<Kind, number>>;
   inbox: Record<Queue, number>;
   hidden_nonpersonal: number;
+  other_versions: number;
+  dup_groups: number;
   cameras: { name: string | null; count: number }[];
   sources: Source[];
   no_source: number;
@@ -35,7 +38,8 @@ export interface Summary {
   exiftool: string | null;
 }
 
-export type Queue = "no_date" | "filename_date" | "suspicious_date" | "no_location" | "unreadable";
+export type Queue =
+  "no_date" | "filename_date" | "approx_date" | "suspicious_date" | "no_location" | "unreadable" | "near_duplicates";
 
 export interface Days {
   days: [string, number, number][]; // day, count, suspicious
@@ -64,9 +68,72 @@ export interface AssetDetail {
   camera: string | null;
   has_gps: boolean;
   instances: Instance[];
+  duplicates: Membership;
   prev: string | null;
   next: string | null;
 }
+
+export interface Membership {
+  group: number | null;
+  best?: boolean;
+  versions?: number;
+  kept?: string;
+  decision: "keep" | "separate" | null;
+}
+
+export interface Version {
+  hash: string;
+  rank: number;
+  best: boolean;
+  reason: string | null;
+  kind: Kind;
+  format: string | null;
+  size: number | null;
+  width: number | null;
+  height: number | null;
+  date_taken: string | null;
+  date: string | null;
+  date_source: string | null;
+  camera: string | null;
+  software: string | null;
+  gps: [number, number] | null;
+  dhash: string | null;
+  thumb: boolean;
+  copies: number;
+  path: string | null;
+  decision: "keep" | "separate" | null;
+  distance: number | null;
+}
+
+export interface Merged {
+  value: unknown;
+  from: string | null;
+}
+
+export interface DupGroup {
+  id: number;
+  best: string;
+  members: Version[];
+  count: number;
+  saved: number;
+  date: string | null;
+  max_distance: number | null;
+  same_name: boolean;
+  merged: Record<"date" | "gps" | "camera", Merged | null> | null;
+}
+
+export interface DupSummary {
+  groups: number;
+  assets: number;
+  extra: number;
+  saved: number;
+  same_name: number;
+  decisions: { keep: number; separate: number };
+  exact: { assets: number; copies: number; bytes: number };
+  max_distance: number;
+}
+
+export type DupSort = "date" | "saved" | "versions" | "distance";
 
 export interface RawTags {
   available: boolean;
@@ -81,9 +148,17 @@ export interface Filters {
   source: string; // "" = any, "0" = unknown source
   only: Queue | "";
   nonpersonal: boolean;
+  hideVersions: boolean; // hide the versions of a near-duplicate group other than the one kept
 }
 
-export const NO_FILTERS: Filters = { kind: "", camera: "", source: "", only: "", nonpersonal: false };
+export const NO_FILTERS: Filters = {
+  kind: "",
+  camera: "",
+  source: "",
+  only: "",
+  nonpersonal: false,
+  hideVersions: false,
+};
 
 export function filterParams(f: Filters): URLSearchParams {
   const p = new URLSearchParams();
@@ -92,12 +167,13 @@ export function filterParams(f: Filters): URLSearchParams {
   if (f.source) p.set("source", f.source);
   if (f.only) p.set("only", f.only);
   if (f.nonpersonal) p.set("nonpersonal", "true");
+  if (f.hideVersions) p.set("hide_versions", "true");
   return p;
 }
 
-async function get<T>(path: string, params?: URLSearchParams): Promise<T> {
+async function get<T>(path: string, params?: URLSearchParams, method = "GET"): Promise<T> {
   const q = params && [...params].length ? "?" + params.toString() : "";
-  const r = await fetch(path + q, { credentials: "same-origin" });
+  const r = await fetch(path + q, { credentials: "same-origin", method });
   if (!r.ok) {
     let detail = r.statusText;
     try {
@@ -129,6 +205,21 @@ export const api = {
   },
   asset: (h: string, f: Filters) => get<AssetDetail>(`/api/assets/${h}`, filterParams(f)),
   tags: (h: string) => get<RawTags>(`/api/assets/${h}/tags`),
+  dupSummary: () => get<DupSummary>("/api/duplicates/summary"),
+  dupGroups: (sort: DupSort, names: string, offset: number, limit: number) =>
+    get<{ items: DupGroup[] }>(
+      "/api/duplicates",
+      new URLSearchParams({ sort, offset: String(offset), limit: String(limit), ...(names ? { names } : {}) }),
+    ).then((r) => r.items),
+  dupGroupOf: (h: string) => get<DupGroup>(`/api/duplicates/of/${h}`),
+  dupSeparated: () =>
+    get<{ items: { hash: string; thumb: boolean }[] }>("/api/duplicates/separated").then((r) => r.items),
+  dupDecide: (h: string, action: "keep" | "separate" | null) =>
+    get<{ duplicates: Membership; group: DupGroup | null }>(
+      action ? `/api/duplicates/${h}/${action}` : `/api/duplicates/${h}/decision`,
+      undefined,
+      action ? "POST" : "DELETE",
+    ),
 };
 
 export const thumbUrl = (h: string) => `/api/assets/${h}/thumb`;

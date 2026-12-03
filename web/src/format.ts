@@ -1,8 +1,20 @@
 // Display helpers. Dates from the API are local wall-clock strings 'YYYY-MM-DD HH:MM:SS': they are
 // formatted as they are, never converted through a time zone.
 
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September",
-  "October", "November", "December"];
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 export const monthName = (m: number) => MONTHS[m - 1];
@@ -23,7 +35,8 @@ export function dateLabel(date: string | null, source: string | null): string {
   const [day, time] = date.split(" ");
   const [y, m, d] = day.split("-").map(Number);
   const base = `${d} ${MONTHS[m - 1]} ${y}`;
-  // A date from a file name has no time of day.
+  // A date from a file name has no time of day; a modification date is only approximate (ADR 0010).
+  if (source === "mtime") return `≈ ${base}`;
   return source === "filename" || !time ? base : `${base}, ${time}`;
 }
 
@@ -37,6 +50,12 @@ export const DATE_SOURCES: Record<string, string> = {
   exif: "EXIF",
   video_metadata: "video metadata",
   mtime: "file modification date",
+};
+
+// How the timeline placed an asset, for the viewer (ADR 0008, 0010).
+export const PLACED_BY: Record<string, string> = {
+  filename: "a date in a file name",
+  mtime: "the oldest modification date of its copies, skipping days when many files were copied (approximate)",
 };
 
 export function bytes(n: number | null | undefined): string {
@@ -70,9 +89,20 @@ export function timestamp(ts: number | null | undefined): string {
 export const count = (n: number) => n.toLocaleString("en-US");
 
 export const QUEUE_LABELS: Record<string, [string, string]> = {
-  no_date: ["No date", "No date in the content or in any file name"],
+  no_date: ["No date", "No date in the content, in any file name or in a usable modification date"],
   filename_date: ["Date from file name only", "No date inside the file; placed by a date in a file name"],
+  approx_date: [
+    "Approximate date",
+    "No date inside the file or its names; placed by the oldest modification date of its copies",
+  ],
   suspicious_date: ["Suspicious date", "A placeholder (1 January, midnight) or an impossible date"],
   no_location: ["No location", "No GPS in the photo or video"],
   unreadable: ["Not fully read", "archivero could not read it completely (error, or a missing decoder)"],
+  near_duplicates: ["Near duplicates", "Photos with a resized or recompressed version of the same picture elsewhere"],
 };
+
+export function megapixels(w: number | null, h: number | null): string {
+  if (!w || !h) return "";
+  const mp = (w * h) / 1e6;
+  return `${w} × ${h} (${mp < 1 ? mp.toFixed(2) : mp.toFixed(1)} MP)`;
+}
