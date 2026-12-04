@@ -320,8 +320,9 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
             raise HTTPException(404, str(err))
 
     @app.get("/api/restorations/{job_id}/image")
-    def restoration_image(job_id: int, download: bool = False):
-        """The restored picture (JPEG)."""
+    def restoration_image(job_id: int, download: bool = False, v: Optional[str] = None):
+        """The restored picture (JPEG). v (when the run was created) keys the browser cache: run ids start
+        again in every memento.db, so without it the browser revalidates."""
         job = restorations.get(store.con(), job_id)
         p = restorations.path(job)
         if p is None:
@@ -330,7 +331,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
                                     "-faces" if job["faces"] and job["model"] else "")
         return FileResponse(p, media_type="image/jpeg", filename=name,
                             content_disposition_type="attachment" if download else "inline",
-                            headers={"Cache-Control": "private, max-age=86400"})
+                            headers={"Cache-Control": "private, max-age=86400" if v else "private, no-cache"})
 
     @app.post("/api/restorations/{job_id}/stop")
     def restoration_stop(job_id: int):

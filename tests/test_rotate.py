@@ -87,7 +87,11 @@ def test_restoration_uses_the_rotation_and_marks_the_picture(inventory, client):
     job = _wait(c, h)[0]
     assert job["status"] == "done" and job["rotation"] == 1
     assert (job["width"], job["height"]) == (1200, 1600)
-    assert _image(c.get("/api/restorations/%d/image" % job["id"])).size == (1200, 1600)
+    plain = c.get("/api/restorations/%d/image" % job["id"])
+    assert _image(plain).size == (1200, 1600) and plain.headers["cache-control"] == "private, no-cache"
+    # ids start again in every memento.db: only the URL keyed by the run's creation time may be cached
+    keyed = c.get("/api/restorations/%d/image?v=%d" % (job["id"], job["created"] * 1000))
+    assert _image(keyed).size == (1200, 1600) and "max-age" in keyed.headers["cache-control"]
 
     # the run keeps the rotation it was made with, whatever the photo's rotation becomes
     c.put("/api/assets/%s/rotation" % h, json={"turns": 0})

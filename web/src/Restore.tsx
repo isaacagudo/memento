@@ -237,7 +237,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount 
                     <button className="link" onClick={() => onSelect(selected?.id === j.id ? null : j, models, jobs)}>
                       {selected?.id === j.id ? "Hide comparison" : "Compare"}
                     </button>
-                    <a className="link" href={restoredUrl(j.id, true)}>
+                    <a className="link" href={restoredUrl(j, true)}>
                       Download
                     </a>
                   </>
@@ -263,6 +263,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount 
 
 export interface Side {
   id: number; // 0: the original
+  created: number;
   label: string;
 }
 
@@ -271,6 +272,7 @@ export interface Side {
 export function Compare({ hash, job, label, others }: { hash: string; job: RestoreJob; label: string; others: Side[] }) {
   const [at, setAt] = useState(50);
   const [left, setLeft] = useState(0);
+  const other = others.find((o) => o.id === left);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => setLeft(0), [job.id]);
   const move = (clientX: number) => {
@@ -288,9 +290,9 @@ export function Compare({ hash, job, label, others }: { hash: string; job: Resto
       }}
       onPointerMove={(e) => e.buttons && !(e.target as HTMLElement).closest("select, input") && move(e.clientX)}
     >
-      <img src={restoredUrl(job.id)} alt="Restored" draggable={false} />
+      <img src={restoredUrl(job)} alt="Restored" draggable={false} />
       <img
-        src={left ? restoredUrl(left) : previewUrl(hash, job.rotation)}
+        src={other ? restoredUrl(other) : previewUrl(hash, job.rotation)}
         alt="Left side"
         draggable={false}
         className="before"

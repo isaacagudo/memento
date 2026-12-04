@@ -101,7 +101,8 @@ Copy `~/.config/memento/worker-token` from the worker machine to the same path o
 `--worker-token-file` at it).
 
 **API:** `GET /api/restore` (available, where, models), `GET|POST /api/assets/<hash>/restorations`,
-`GET /api/restorations/<id>/image[?download=true]`, `DELETE /api/restorations/<id>` (cancels a queued run or
+`GET /api/restorations/<id>/image[?v=<created ms>][&download=true]` (cached by the browser only with `v`, because
+run ids start again in every memento.db), `DELETE /api/restorations/<id>` (cancels a queued run or
 deletes a finished one), `POST /api/restorations/<id>/stop`, and `only=restored` on the timeline lists. The worker:
 `GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=` with the PNG as the body (409
 when stopped), all with `Authorization: Bearer <token>`.

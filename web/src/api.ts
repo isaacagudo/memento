@@ -305,5 +305,7 @@ export const api = {
 export const thumbUrl = (h: string, r?: number) => `/api/assets/${h}/thumb${r === undefined ? "" : `?r=${r}`}`;
 export const previewUrl = (h: string, r?: number) => `/api/assets/${h}/preview${r === undefined ? "" : `?r=${r}`}`;
 export const originalUrl = (h: string) => `/api/assets/${h}/original`;
-export const restoredUrl = (id: number, download = false) =>
-  `/api/restorations/${id}/image${download ? "?download=true" : ""}`;
+// v: when the run was created. Run ids start again at 1 in every memento.db, so the id alone would let the
+// browser show a picture cached from another database served on the same address.
+export const restoredUrl = (j: { id: number; created: number }, download = false) =>
+  `/api/restorations/${j.id}/image?v=${Math.round(j.created * 1000)}${download ? "&download=true" : ""}`;

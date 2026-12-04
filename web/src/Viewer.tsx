@@ -90,7 +90,7 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch }: Pro
                       label: jobLabel(j, models),
                       others: jobs
                         .filter((o) => o.status === "done" && o.id !== j.id)
-                        .map((o) => ({ id: o.id, label: jobLabel(o, models) })),
+                        .map((o) => ({ id: o.id, created: o.created, label: jobLabel(o, models) })),
                     }
                   : null,
               )
