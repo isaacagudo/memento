@@ -76,13 +76,33 @@ class Restorations:
 
     def list(self, con, h):
         rows = con.execute("SELECT %s FROM res_jobs WHERE hash = ? ORDER BY id" % ", ".join(COLUMNS), (h,))
-        out = [_row(r) for r in rows]
-        for job in out:
-            if job["status"] == "running":
-                job["progress"] = self.progress(job["id"])
-            elif job["status"] == "queued" and self._waiting:
-                job["note"] = "waiting: %s" % self._waiting
-        return out
+        return [self._live(_row(r)) for r in rows]
+
+    def overview(self, con, recent=20):
+        """The runs of every photo: those not finished yet, in the order they will run (the one in progress
+        first), and the latest finished ones (done, failed or stopped), newest first."""
+        sql = ("SELECT %s, a.sort_path, a.date FROM res_jobs j LEFT JOIN main.cat_assets a ON a.hash = j.hash "
+               "WHERE %%s ORDER BY %%s" % ", ".join("j." + c for c in COLUMNS))
+
+        def rows(where, order, args=()):
+            out = []
+            for r in con.execute(sql % (where, order), args):
+                job = self._live(_row(r[:len(COLUMNS)]))
+                path, date = r[len(COLUMNS):]
+                job["name"] = os.path.basename(path.rstrip("/")) if path else None
+                job["date"] = date
+                out.append(job)
+            return out
+        return {"active": rows("j.status IN ('queued', 'running')", "j.status = 'running' DESC, j.id"),
+                "recent": rows("j.status NOT IN ('queued', 'running')", "COALESCE(j.finished, j.created) DESC, "
+                               "j.id DESC LIMIT ?", (int(recent),))}
+
+    def _live(self, job):
+        if job["status"] == "running":
+            job["progress"] = self.progress(job["id"])
+        elif job["status"] == "queued" and self._waiting:
+            job["note"] = "waiting: %s" % self._waiting
+        return job
 
     def speeds(self, con, recent=5):
         """Seconds per input megapixel of each model, the median of its last finished runs without faces: the

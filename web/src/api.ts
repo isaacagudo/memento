@@ -192,6 +192,17 @@ export interface RestoreJob {
   note?: string; // queued: why it has not started
 }
 
+// A run in the list of every photo's runs: with the photo's file name and timeline date.
+export interface QueuedJob extends RestoreJob {
+  name: string | null;
+  date: string | null;
+}
+
+export interface RestoreOverview {
+  active: QueuedJob[]; // queued and running, in the order they will run
+  recent: QueuedJob[]; // done, failed or stopped, newest first
+}
+
 export interface RestoreProgress {
   stage: string;
   done?: number;
@@ -283,6 +294,7 @@ export const api = {
       { method: action ? "POST" : "DELETE" },
     ),
   restoreStatus: () => get<RestoreStatus>("/api/restore"),
+  restoreOverview: () => get<RestoreOverview>("/api/restorations"),
   restorations: (h: string) => get<{ items: RestoreJob[] }>(`/api/assets/${h}/restorations`).then((r) => r.items),
   restore: (h: string, model: string | null, scale: number, faces: boolean) =>
     get<RestoreJob>(`/api/assets/${h}/restorations`, undefined, {

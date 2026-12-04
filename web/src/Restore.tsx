@@ -6,7 +6,7 @@ import { api, previewUrl, RestoreJob, RestoreModel, RestoreProgress, RestoreStat
 
 // Asked once per page while restoration is available; asked again on each photo while it is not (worker down).
 let statusCache: Promise<RestoreStatus> | null = null;
-function restoreStatus() {
+export function restoreStatus() {
   if (!statusCache)
     statusCache = api.restoreStatus().then(
       (s) => {
@@ -21,7 +21,7 @@ function restoreStatus() {
   return statusCache;
 }
 
-function progressLabel(p: RestoreProgress | null | undefined): string {
+export function progressLabel(p: RestoreProgress | null | undefined): string {
   if (!p) return "";
   if (p.stopping) {
     return p.stage === "loading model" || p.stage === "loading face model"

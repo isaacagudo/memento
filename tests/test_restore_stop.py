@@ -164,3 +164,43 @@ def test_runs_wait_while_the_worker_does_not_answer(inventory, tmp_path, monkeyp
                 break
             time.sleep(0.02)
         assert item["status"] == "done" and "note" not in item
+
+
+def test_every_photos_runs_in_one_list(inventory, tmp_path, monkeypatch):
+    """GET /api/restorations: the pending runs of all photos in the order they will run, then the finished ones."""
+    import memento.engines.restorations as res
+
+    monkeypatch.setattr(res, "RETRY_SECONDS", 0.05)
+    _, inv, files = inventory
+
+    class Held(FakeRunner):
+        up = False
+
+        def ready(self):
+            return None if self.up else "the worker is busy elsewhere"
+    runner = Held()
+    db = str(tmp_path / "memento.db")
+    main(["init", "--from", inv, "--db", db])
+    app = create_app(db, token=TOKEN, hosts=["testserver"], restorations=Restorations(db, runner))
+    with TestClient(app) as c:
+        c.cookies.set("memento_token", TOKEN)
+        assert c.get("/api/restorations").json() == {"active": [], "recent": []}
+        old, beach = blake(files["old"]), blake(files["beach"])
+        first = c.post("/api/assets/%s/restorations" % old, json={"model": "general-x4v3", "scale": 2}).json()
+        second = c.post("/api/assets/%s/restorations" % beach, json={"model": "general-x4v3", "scale": 2}).json()
+        third = c.post("/api/assets/%s/restorations" % old, json={"model": "general-x4v3", "scale": 4}).json()
+        time.sleep(0.2)
+        q = c.get("/api/restorations").json()
+        assert [j["id"] for j in q["active"]] == [first["id"], second["id"], third["id"]] and q["recent"] == []
+        assert {j["status"] for j in q["active"]} == {"queued"} and "busy" in q["active"][0]["note"]
+        assert q["active"][1]["hash"] == beach and q["active"][1]["name"] == "IMG_0001.jpg" and q["active"][1]["date"]
+        assert c.delete("/api/restorations/%d" % second["id"]).status_code == 200
+        runner.up = True
+        for _ in range(200):
+            q = c.get("/api/restorations").json()
+            if not q["active"]:
+                break
+            time.sleep(0.02)
+        assert [j["id"] for j in q["recent"]] == [third["id"], first["id"]]
+        assert {j["status"] for j in q["recent"]} == {"done"}
+        assert len(c.get("/api/restorations", params={"recent": 1}).json()["recent"]) == 1

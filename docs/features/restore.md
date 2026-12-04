@@ -12,8 +12,11 @@ the viewer. Each result is a new picture kept by memento; the original is never 
 - The list of runs of that photo: model, size, time, faces found, where it ran, or the error. While a run is in
   progress it shows its stage, tiles done, seconds and an estimate of the time left, and a **Stop** button; a queued
   run can be cancelled.
-- A "✦ n" badge on the timeline for photos with finished runs, and "Your work → Restored" in the sidebar to list
-  them.
+- A "✦ n" badge on the timeline for photos with finished runs, and a "✦ Restored" filter (in the filter bar and in
+  "Your work" in the sidebar) to list them.
+- A **Restorations** tab with the runs of every photo: those running or queued, in the order memento will run them
+  (with Stop and Cancel), and the latest finished ones; each photo opens in the viewer. It refreshes itself while
+  something is pending, and the tab shows how many runs are pending.
 - The photo as it is shown: if it was turned in the viewer ([ADR 0014](../adr/0014-rotation-stored-as-a-decision.md)),
   the model gets the turned picture, and the run keeps that rotation so its comparison stays aligned.
 - **Compare**: the result fills the stage and the original (or another result) covers its left part; drag across
@@ -101,6 +104,7 @@ Copy `~/.config/memento/worker-token` from the worker machine to the same path o
 `--worker-token-file` at it).
 
 **API:** `GET /api/restore` (available, where, models), `GET|POST /api/assets/<hash>/restorations`,
+`GET /api/restorations[?recent=20]` (every photo's runs: `active`, pending in run order, and `recent`, finished),
 `GET /api/restorations/<id>/image[?v=<created ms>][&download=true]` (cached by the browser only with `v`, because
 run ids start again in every memento.db), `DELETE /api/restorations/<id>` (cancels a queued run or
 deletes a finished one), `POST /api/restorations/<id>/stop`, and `only=restored` on the timeline lists. The worker:

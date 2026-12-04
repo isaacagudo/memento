@@ -8,7 +8,8 @@ The timeline is the home screen; every other view opens from a selection on it. 
 
 | View | What the user does there |
 | --- | --- |
-| Timeline | Scrolls years → months → days of thumbnails; a density strip shows where photos pile up (and where suspicious dates cluster); filters by source, camera, kind, "no date", "no GPS" |
+| Timeline | Scrolls years → months → days of thumbnails; a density strip shows where photos pile up (and where suspicious dates cluster); filters by source, camera, kind, "no date", "no GPS", "restored" |
+| Restorations | The restoration runs of every photo: running and queued in run order (stop, cancel), and the latest finished; opens a photo in the viewer (M7, [restore.md](restore.md)) |
 | Viewer | Large preview (photo, or video with seeking); all instances with their path and source machine; metadata panel with normalized fields and the raw EXIF/QuickTime tags; date and place candidates with their evidence; turning a sideways photo ([ADR 0014](../adr/0014-rotation-stored-as-a-decision.md)); restoration runs and their comparison with the original (M7, [restore.md](restore.md)) |
 | Problems inbox | Works through queues: no date, suspicious date, conflicting candidates, no location, near duplicates to review |
 | Date fixer | For a selection: set a date, shift by an offset, take it from the file or folder name, or align a camera with a reference photo; shows before → after and where the photos land on the timeline |
@@ -61,7 +62,8 @@ Not in M1: selections, batches and every view that changes something.
   (↺), turn right (↻) and undo. The turn is stored in memento.db and shows at once in the preview, the timeline
   thumbnail and the duplicates view; the file is never changed.
 - **Restored photos** ([restore.md](restore.md)). A "✦ n" badge on the timeline marks photos with finished
-  restorations, and "Your work → Restored" in the sidebar filters the timeline to them.
+  restorations, and the "✦ Restored" filter (filter bar, or "Your work → Restored" in the sidebar) shows only them.
+  The **Restorations** tab lists the runs of every photo: pending ones in run order, then the latest finished.
 
 Selections work everywhere: click, shift-click a range, or lasso a day or an event on the timeline. Every action on a
 selection becomes one batch that can be undone from a history panel.

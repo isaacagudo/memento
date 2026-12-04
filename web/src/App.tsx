@@ -3,13 +3,15 @@
 // (#view=duplicates&group=<hash>&asset=<hash>).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, Days, Filters, Item, NO_FILTERS, Queue, Summary } from "./api";
+import { api, Days, Filters, Item, NO_FILTERS, Queue, RestoreOverview, Summary } from "./api";
 import { count, QUEUE_LABELS } from "./format";
 import { Duplicates } from "./Duplicates";
+import { RestoreQueue } from "./RestoreQueue";
 import { Timeline } from "./Timeline";
 import { Viewer } from "./Viewer";
 
-type View = "timeline" | "duplicates";
+type View = "timeline" | "duplicates" | "restorations";
+const VIEWS: View[] = ["timeline", "duplicates", "restorations"];
 interface Route {
   view: View;
   group: string | null; // duplicates: the asset whose group is shown first
@@ -19,7 +21,8 @@ interface Route {
 function readRoute(): Route {
   const p = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const h = (k: string) => (/^[0-9a-f]+$/.test(p.get(k) ?? "") ? p.get(k) : null);
-  return { view: p.get("view") === "duplicates" ? "duplicates" : "timeline", group: h("group"), asset: h("asset") };
+  const view = VIEWS.find((v) => v === p.get("view")) ?? "timeline";
+  return { view, group: h("group"), asset: h("asset") };
 }
 
 function writeRoute(r: Route) {
@@ -41,7 +44,10 @@ export function App() {
   const [stamp, setStamp] = useState(0); // bumped when a duplicates decision changes the counts
   const [counts, setCounts] = useState(0); // bumped when only the sidebar counts change (restorations)
   const [patches, setPatches] = useState<Record<string, Partial<Item>>>({}); // viewer changes, shown at once
+  const [queue, setQueue] = useState<RestoreOverview | null>(null); // every photo's restoration runs
+  const [queueStamp, setQueueStamp] = useState(0); // bumped to read the runs again
   const open = route.asset;
+  const pending = queue?.active.length ?? 0;
 
   useEffect(() => {
     api.summary(filters.nonpersonal).then(setSummary, (e) => setError(String(e)));
@@ -50,6 +56,23 @@ export function App() {
     setDays(null);
     api.days(filters).then(setDays, (e) => setError(String(e)));
   }, [filters, stamp]);
+  // The runs are read on load, when the viewer closes, after a change, and every few seconds while some run is
+  // pending or the list is shown.
+  useEffect(() => {
+    let live = true;
+    api.restoreOverview().then(
+      (q) => live && setQueue(q),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [open, counts, queueStamp]);
+  useEffect(() => {
+    if (!pending && route.view !== "restorations") return;
+    const t = window.setTimeout(() => setQueueStamp((n) => n + 1), 3000);
+    return () => window.clearTimeout(t);
+  }, [queue, pending, route.view]);
   useEffect(() => {
     const on = () => setRoute(readRoute());
     window.addEventListener("hashchange", on);
@@ -101,6 +124,15 @@ export function App() {
           >
             Duplicates{summary ? ` (${count(summary.dup_groups)})` : ""}
           </button>
+          {queue && (pending > 0 || queue.recent.length > 0) && (
+            <button
+              className={route.view === "restorations" ? "on" : ""}
+              title="Restoration runs of every photo: running, queued and finished lately"
+              onClick={() => navigate({ view: "restorations", group: null })}
+            >
+              Restorations{pending ? ` (${pending} pending)` : ""}
+            </button>
+          )}
         </nav>
         {route.view === "timeline" && (
           <span className="muted">{days ? `${count(shown)} of ${count(summary?.total ?? shown)}` : "Loading…"}</span>
@@ -141,6 +173,15 @@ export function App() {
             >
               No GPS
             </button>
+            {summary && (summary.inbox.restored ?? 0) > 0 && (
+              <button
+                className={"toggle" + (filters.only === "restored" ? " on" : "")}
+                title="Only photos with at least one finished restoration"
+                onClick={() => set({ only: filters.only === "restored" ? "" : "restored" })}
+              >
+                ✦ Restored ({count(summary.inbox.restored)})
+              </button>
+            )}
             <label className="check" title="Icons, wallpapers, stock and cached images flagged by archivero">
               <input
                 type="checkbox"
@@ -258,6 +299,8 @@ export function App() {
         <main className="main">
           {route.view === "duplicates" ? (
             <Duplicates focus={route.group} onOpen={go} onChanged={changed} />
+          ) : route.view === "restorations" ? (
+            <RestoreQueue overview={queue} onOpen={go} onChanged={() => setQueueStamp((n) => n + 1)} />
           ) : days ? (
             <Timeline days={days} filters={filters} patches={patches} onOpen={go} focus={open} />
           ) : (

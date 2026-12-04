@@ -319,6 +319,11 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         except LookupError as err:
             raise HTTPException(404, str(err))
 
+    @app.get("/api/restorations")
+    def restoration_overview(recent: int = 20):
+        """The runs of every photo: the pending ones in the order they will run, and the latest finished ones."""
+        return restorations.overview(store.con(), recent=min(max(recent, 0), 200))
+
     @app.get("/api/restorations/{job_id}/image")
     def restoration_image(job_id: int, download: bool = False, v: Optional[str] = None):
         """The restored picture (JPEG). v (when the run was created) keys the browser cache: run ids start
