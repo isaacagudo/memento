@@ -50,7 +50,7 @@ def test_summary_and_inbox(client, inventory):
     assert s["total"] == len(files) - 1            # the icon is hidden
     assert s["hidden_nonpersonal"] == 1
     assert s["inbox"] == {"no_date": 1, "filename_date": 1, "approx_date": 0, "suspicious_date": 1,
-                          "no_location": len(files) - 2, "unreadable": 0, "near_duplicates": 0}
+                          "no_location": len(files) - 2, "unreadable": 0, "near_duplicates": 0, "restored": 0}
     assert {c["name"]: c["count"] for c in s["cameras"]} == {"SONY DSC-P72": 3, "Canon EOS 5D": 2, None: 2}
     assert len(s["sources"]) == 1 and s["sources"][0]["count"] == 1
     shown = client.get("/api/summary", params={"nonpersonal": True}).json()

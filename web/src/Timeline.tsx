@@ -95,11 +95,12 @@ function useGroups(filters: Filters) {
 interface Props {
   days: Days;
   filters: Filters;
+  patches: Record<string, Partial<Item>>; // changes made in the viewer since the month was loaded
   onOpen: (hash: string) => void;
   focus: string | null; // hash shown in the viewer: its cell is highlighted
 }
 
-export function Timeline({ days, filters, onOpen, focus }: Props) {
+export function Timeline({ days, filters, patches, onOpen, focus }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(800);
   useLayoutEffect(() => {
@@ -199,8 +200,9 @@ export function Timeline({ days, filters, onOpen, focus }: Props) {
                 style={{ ...style, height: cell + GAP, gridTemplateColumns: `repeat(${cols}, ${cell}px)`, gap: GAP }}
               >
                 {Array.from({ length: r.n }, (_, k) => {
-                  const it = item(r.group, r.start + k);
-                  if (!it) return <div key={k} className="cell loading" style={{ height: cell }} />;
+                  const got = item(r.group, r.start + k);
+                  if (!got) return <div key={k} className="cell loading" style={{ height: cell }} />;
+                  const it = patches[got.hash] ? { ...got, ...patches[got.hash] } : got;
                   return (
                     <button
                       key={it.hash}
@@ -215,7 +217,7 @@ export function Timeline({ days, filters, onOpen, focus }: Props) {
                       title={it.date ?? "No date"}
                     >
                       {it.thumb ? (
-                        <img src={thumbUrl(it.hash)} loading="lazy" alt="" draggable={false} />
+                        <img src={thumbUrl(it.hash, it.rotation)} loading="lazy" alt="" draggable={false} />
                       ) : (
                         <span className="nothumb">{it.kind}</span>
                       )}
@@ -234,6 +236,14 @@ export function Timeline({ days, filters, onOpen, focus }: Props) {
                       {it.dup === "version" && (
                         <span className="badge dup" title="Another version of this picture is kept (near duplicates)">
                           other version
+                        </span>
+                      )}
+                      {it.restored > 0 && (
+                        <span
+                          className="badge restored"
+                          title={`${it.restored} restoration${it.restored === 1 ? "" : "s"}: open it to compare`}
+                        >
+                          ✦ {it.restored}
                         </span>
                       )}
                       {it.nonpersonal && (

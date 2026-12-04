@@ -9,7 +9,7 @@ import os
 import threading
 
 from ..db import cache_dir
-from . import catalog
+from . import catalog, rotations
 
 PREVIEW_PX = 1600
 PREVIEW_QUALITY = 82
@@ -34,8 +34,9 @@ def _image_module():
     return Image
 
 
-def preview_path(db_path, h):
-    return os.path.join(cache_dir(db_path), "preview", h[:2], h[2:4], h + ".webp")
+def preview_path(db_path, h, turns=0):
+    name = h + (".r%d" % turns if turns else "") + ".webp"
+    return os.path.join(cache_dir(db_path), "preview", h[:2], h[2:4], name)
 
 
 def read_copy(con, h):
@@ -129,21 +130,30 @@ def render(data, kind, orientation):
     return buf.getvalue()
 
 
-def get_preview(con, db_path, h, kind, orientation):
-    """Path of the cached preview, rendering it first if needed. None when no copy can be read."""
-    dest = preview_path(db_path, h)
+def _write(dest, out):
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = "%s.%d.tmp" % (dest, threading.get_ident())
+    with open(tmp, "wb") as f:
+        f.write(out)
+    os.replace(tmp, dest)
+
+
+def get_preview(con, db_path, h, kind, orientation, turns=0):
+    """Path of the cached preview, rendering it first if needed. None when no copy can be read.
+    'turns': the user's rotation (ADR 0014), cached as its own file made from the upright preview."""
+    dest = preview_path(db_path, h, turns)
     if os.path.isfile(dest):
         return dest
     with _lock:
         if os.path.isfile(dest):
             return dest
-        data = read_copy(con, h)
-        if data is None:
-            return None
-        out = render(data, kind, orientation)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        tmp = "%s.%d.tmp" % (dest, threading.get_ident())
-        with open(tmp, "wb") as f:
-            f.write(out)
-        os.replace(tmp, dest)
+        base = preview_path(db_path, h)
+        if not os.path.isfile(base):
+            data = read_copy(con, h)
+            if data is None:
+                return None
+            _write(base, render(data, kind, orientation))
+        if turns:
+            with open(base, "rb") as f:
+                _write(dest, rotations.rotate_webp(f.read(), turns, PREVIEW_QUALITY))
     return dest

@@ -5,21 +5,26 @@ picture (a file, or an archive member streamed in memory), sends the decoded pic
 worker, or this process) and writes the result as a new JPEG under ``<memento.db>.restored/``. Sources are only read.
 """
 
+import logging
 import os
 import threading
 import time
 
 from .. import db as mdb
-from ..restore.engine import Options, OptionsError, check_size, encode_png
-from . import preview
+from ..restore.engine import Cancelled, Options, OptionsError, WorkerError, check_size, describe_options, encode_png
+from . import preview, rotations
+
+log = logging.getLogger("memento.restore")
+RETRY_SECONDS = 10      # while the worker does not answer, queued runs wait and memento asks again this often
 
 COLUMNS = ("id", "hash", "model", "scale", "faces", "status", "error", "created", "finished", "seconds", "n_faces",
-           "width", "height", "file", "runner")
+           "width", "height", "file", "runner", "rotation")
 
 
 def _row(r):
     d = dict(zip(COLUMNS, r))
     d["faces"] = bool(d["faces"])
+    d["rotation"] = d["rotation"] or 0
     return d
 
 
@@ -33,6 +38,9 @@ class Restorations:
         self._stop = False
         self._thread = None
         self._lock = threading.Lock()
+        self._running = None        # id of the run in progress
+        self._stopping = set()      # runs asked to stop
+        self._waiting = None        # why queued runs are not starting (the worker does not answer)
 
     # ---- requests (API threads, each with its own connection) ----
 
@@ -57,8 +65,10 @@ class Restorations:
             raise OptionsError("only photos can be restored")
         if w and h_px:
             check_size(w, h_px, opts)
-        cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created) "
-                          "VALUES (?, ?, ?, ?, 'queued', ?)", (h, opts.model, opts.scale, int(opts.faces), time.time()))
+        turns = rotations.get(con, h)   # the run keeps the rotation chosen when it was requested (ADR 0014)
+        cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created, rotation) "
+                          "VALUES (?, ?, ?, ?, 'queued', ?, ?)",
+                          (h, opts.model, opts.scale, int(opts.faces), time.time(), turns))
         con.commit()
         self._start()
         self._wake.set()
@@ -66,7 +76,71 @@ class Restorations:
 
     def list(self, con, h):
         rows = con.execute("SELECT %s FROM res_jobs WHERE hash = ? ORDER BY id" % ", ".join(COLUMNS), (h,))
-        return [_row(r) for r in rows]
+        return [self._live(_row(r)) for r in rows]
+
+    def overview(self, con, recent=20):
+        """The runs of every photo: those not finished yet, in the order they will run (the one in progress
+        first), and the latest finished ones (done, failed or stopped), newest first."""
+        sql = ("SELECT %s, a.sort_path, a.date FROM res_jobs j LEFT JOIN main.cat_assets a ON a.hash = j.hash "
+               "WHERE %%s ORDER BY %%s" % ", ".join("j." + c for c in COLUMNS))
+
+        def rows(where, order, args=()):
+            out = []
+            for r in con.execute(sql % (where, order), args):
+                job = self._live(_row(r[:len(COLUMNS)]))
+                path, date = r[len(COLUMNS):]
+                job["name"] = os.path.basename(path.rstrip("/")) if path else None
+                job["date"] = date
+                out.append(job)
+            return out
+        return {"active": rows("j.status IN ('queued', 'running')", "j.status = 'running' DESC, j.id"),
+                "recent": rows("j.status NOT IN ('queued', 'running')", "COALESCE(j.finished, j.created) DESC, "
+                               "j.id DESC LIMIT ?", (int(recent),))}
+
+    def _live(self, job):
+        if job["status"] == "running":
+            job["progress"] = self.progress(job["id"])
+        elif job["status"] == "queued" and self._waiting:
+            job["note"] = "waiting: %s" % self._waiting
+        return job
+
+    def speeds(self, con, recent=5):
+        """Seconds per input megapixel of each model, the median of its last finished runs without faces: the
+        viewer turns it into an estimate before a run."""
+        out = {}
+        rows = con.execute("SELECT model, seconds, width, height, scale FROM res_jobs WHERE status = 'done' "
+                           "AND model IS NOT NULL AND faces = 0 AND seconds > 0 AND width > 0 AND height > 0 "
+                           "ORDER BY id DESC").fetchall()
+        for model, seconds, w, h, scale in rows:
+            per = out.setdefault(model, [])
+            if len(per) < recent:
+                per.append(seconds / max(w * h / (scale * scale) / 1e6, 0.01))
+        return {m: sorted(v)[len(v) // 2] for m, v in out.items()}
+
+    def progress(self, job_id):
+        """Where the run in progress is (from the runner), or a short note before it reaches the runner."""
+        if job_id != self._running:
+            return None
+        stopping = job_id in self._stopping
+        live = getattr(self.runner, "progress", None)
+        p = (live() if live else None) or {"stage": "reading the picture"}
+        return dict(p, stopping=True) if stopping else p
+
+    def stop_run(self, con, job_id):
+        """Ask the run in progress to stop. Returns its progress; raises LookupError if it is not running."""
+        job = self.get(con, job_id)
+        if job is None or job["status"] != "running" or job_id != self._running:
+            raise LookupError("this run is not in progress")
+        self._stopping.add(job_id)
+        cancel = getattr(self.runner, "cancel", None)
+        log.info("restoration #%d: stop requested", job_id)
+        try:
+            if cancel:
+                cancel()
+        except WorkerError as err:
+            log.warning("restoration #%d: the worker did not take the stop: %s", job_id, err)
+            return dict(self.progress(job_id) or {}, stopping=True, note=str(err))
+        return dict(self.progress(job_id) or {"stage": "stopping"}, stopping=True)
 
     def get(self, con, job_id):
         r = con.execute("SELECT %s FROM res_jobs WHERE id = ?" % ", ".join(COLUMNS), (job_id,)).fetchone()
@@ -80,12 +154,17 @@ class Restorations:
         return p if os.path.dirname(p).startswith(root) and os.path.isfile(p) else None
 
     def delete(self, con, job_id):
-        """Remove a finished or failed run and its file. Returns False while it is queued or running."""
+        """Remove a run: a queued one is cancelled, a finished or failed one goes with its file. Returns False
+        while it is running (the runner cannot be interrupted)."""
         job = self.get(con, job_id)
         if job is None:
             raise LookupError("unknown restoration")
-        if job["status"] in ("queued", "running"):
+        if job["status"] == "running":
             return False
+        if job["status"] == "queued":
+            gone = con.execute("DELETE FROM res_jobs WHERE id = ? AND status = 'queued'", (job_id,)).rowcount
+            con.commit()
+            return bool(gone)   # 0: the thread took it just now
         p = self.path(job)
         if p:
             os.remove(p)
@@ -131,14 +210,43 @@ class Restorations:
                     self._wake.clear()
                     self._wake.wait(30)
                     continue
+                ready = getattr(self.runner, "ready", None)
+                why = ready() if ready else None
+                if why:
+                    if why != self._waiting:
+                        log.warning("restorations wait: %s; trying again every %d s", why, RETRY_SECONDS)
+                    self._waiting = why
+                    self._wake.clear()
+                    self._wake.wait(RETRY_SECONDS)
+                    continue
+                if self._waiting:
+                    log.info("the worker answers again")
+                    self._waiting = None
                 job = _row(job)
-                con.execute("UPDATE res_jobs SET status = 'running' WHERE id = ?", (job["id"],))
+                self._running = job["id"]
+                taken = con.execute("UPDATE res_jobs SET status = 'running' WHERE id = ? AND status = 'queued'",
+                                    (job["id"],)).rowcount
                 con.commit()
+                if not taken:   # cancelled meanwhile
+                    self._running = None
+                    continue
+                t = time.perf_counter()
+                log.info("restoration #%d of %s: %s, started", job["id"], job["hash"][:12],
+                         describe_options(Options(job["model"], job["scale"], job["faces"])))
                 try:
                     fields = self._process(con, job)
                     fields.update(status="done", error=None)
+                    log.info("restoration #%d: done in %.1f s", job["id"], time.perf_counter() - t)
+                except Cancelled:
+                    fields = {"status": "stopped", "error": None}
+                    log.info("restoration #%d: stopped after %.1f s", job["id"], time.perf_counter() - t)
                 except Exception as err:  # noqa: BLE001  recorded on the row and shown in the viewer
                     fields = {"status": "failed", "error": str(err) or type(err).__name__}
+                    log.warning("restoration #%d: failed after %.1f s: %s", job["id"], time.perf_counter() - t,
+                                fields["error"])
+                finally:
+                    self._running = None
+                    self._stopping.discard(job["id"])
                 fields["finished"] = time.time()
                 con.execute("UPDATE res_jobs SET %s WHERE id = ?" % ", ".join("%s = ?" % k for k in fields),
                             (*fields.values(), job["id"]))
@@ -154,9 +262,12 @@ class Restorations:
         data = preview.read_copy(con, h)
         if data is None:
             raise OSError("no copy of this picture is reachable now")
-        im = preview.open_image(data, row[0], row[1]).convert("RGB")
+        im = rotations.apply(preview.open_image(data, row[0], row[1]), job["rotation"]).convert("RGB")
         opts = Options(job["model"], job["scale"], job["faces"]).validate()
         check_size(im.width, im.height, opts)
+        log.info("restoration #%d: read %.1f MB, %dx%d", job["id"], len(data) / 1e6, im.width, im.height)
+        if job["id"] in self._stopping:
+            raise Cancelled("stopped")
         out, info = self.runner.run(encode_png(im), opts)
         rel = os.path.join(h[:2], "%s-%d.jpg" % (h, job["id"]))
         dest = os.path.join(self.folder, rel)

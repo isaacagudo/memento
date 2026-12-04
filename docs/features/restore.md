@@ -9,7 +9,16 @@ the viewer. Each result is a new picture kept by memento; the original is never 
 
 - A **Restore** panel in the viewer of every photo: a super-resolution model, the final size (same, x2 or x4,
   showing the pixels), and "restore faces".
-- The list of runs of that photo: model, size, time, faces found, where it ran, or the error.
+- The list of runs of that photo: model, size, time, faces found, where it ran, or the error. While a run is in
+  progress it shows its stage, tiles done, seconds and an estimate of the time left, and a **Stop** button; a queued
+  run can be cancelled.
+- A "✦ n" badge on the timeline for photos with finished runs, and a "✦ Restored" filter (in the filter bar and in
+  "Your work" in the sidebar) to list them.
+- A **Restorations** tab with the runs of every photo: those running or queued, in the order memento will run them
+  (with Stop and Cancel), and the latest finished ones; each photo opens in the viewer. It refreshes itself while
+  something is pending, and the tab shows how many runs are pending.
+- The photo as it is shown: if it was turned in the viewer ([ADR 0014](../adr/0014-rotation-stored-as-a-decision.md)),
+  the model gets the turned picture, and the run keeps that rotation so its comparison stays aligned.
 - **Compare**: the result fills the stage and the original (or another result) covers its left part; drag across
   the picture, or the slider, to move the dividing line.
 - **Download** a result as JPEG, or **Delete** it.
@@ -51,9 +60,15 @@ once, only for the conversion) and copies YuNet from OpenCV Zoo. A missing file 
 
 Limits: enlarging up to 2.5 MP input; faces only, up to 40 MP.
 
+**Stopping and waiting.** Stop is honoured between tiles and between faces, and interrupts the model call in progress
+(ONNX Runtime's `RunOptions.terminate`); the run ends as "stopped" and keeps no file. Loading a model cannot be
+interrupted (CoreML compiles it on first use, which can take minutes): the run stops as soon as the model is ready,
+or the worker can be restarted. If the worker does not answer, queued runs wait, with the reason in the panel, and
+start when it is back; memento asks again every 10 s. A run cut short because the worker died fails.
+
 | Table (memento.db) | Holds |
 | --- | --- |
-| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner)` | One row per run |
+| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation)` | One row per run |
 
 ## Where the models run
 
@@ -64,12 +79,18 @@ Limits: enlarging up to 2.5 MP input; faces only, up to 40 MP.
 - **In memento's process**: `memento serve --models FOLDER [--provider cpu|coreml|cuda]`.
 
 Either needs `pip install 'memento-photos[restore]'` (ONNX Runtime, NumPy, OpenCV) on the machine that runs the
-models. CoreML compiles each model on first use (minutes for the large ones) and caches it in
-`~/.cache/memento/coreml`; if CoreML refuses a model, the CPU runs it.
+models. Both print each run on the terminal: the model loaded and the providers it really got (CoreML or CPU), how
+long loading took, the progress every 10 % with the time left, the faces found and the total; `--log-level debug`
+prints every tile. Ctrl+C on the worker stops the run in progress and quits; a second Ctrl+C quits at once.
+
+CoreML compiles each model on first use (minutes for the large ones) and caches it in `~/.cache/memento/coreml`; if CoreML refuses a model, the CPU runs it. SwinIR-L always runs on the CPU: CoreML
+splits it into about 160 partitions, and a first run on an M1 Pro had not finished after 14 minutes, against about 7
+minutes per input megapixel on its CPU.
 
 Speed on 2–4 cloud CPU cores for a 640 × 480 photo: general v3 about 3 s, Real-ESRGAN x4plus about 60–75 s,
 SwinIR-L about 3 minutes, CodeFormer about 4 s per face. On an Apple M1 Pro with CoreML, Real-ESRGAN x4plus took
-about 20 s per input megapixel.
+about 20 s per input megapixel. The panel estimates the time of a run from the median seconds per input megapixel
+of the last runs of that model without faces (`seconds_per_megapixel` in `GET /api/restore`).
 
 ## Commands
 
@@ -83,8 +104,12 @@ Copy `~/.config/memento/worker-token` from the worker machine to the same path o
 `--worker-token-file` at it).
 
 **API:** `GET /api/restore` (available, where, models), `GET|POST /api/assets/<hash>/restorations`,
-`GET /api/restorations/<id>/image[?download=true]`, `DELETE /api/restorations/<id>`. The worker: `GET /health`,
-`POST /restore?model=&scale=&faces=` with the PNG as the body and `Authorization: Bearer <token>`.
+`GET /api/restorations[?recent=20]` (every photo's runs: `active`, pending in run order, and `recent`, finished),
+`GET /api/restorations/<id>/image[?v=<created ms>][&download=true]` (cached by the browser only with `v`, because
+run ids start again in every memento.db), `DELETE /api/restorations/<id>` (cancels a queued run or
+deletes a finished one), `POST /api/restorations/<id>/stop`, and `only=restored` on the timeline lists. The worker:
+`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=` with the PNG as the body (409
+when stopped), all with `Authorization: Bearer <token>`.
 
 ## Not in this feature
 

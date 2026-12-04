@@ -14,7 +14,7 @@ from collections import defaultdict
 from datetime import datetime
 
 from ..db import get_meta, open_inventory, set_meta
-from . import duplicates
+from . import duplicates, rotations
 
 PLACEHOLDER_DAYS = ("01-01",)  # a content date on 1 January at midnight is usually an unset clock
 
@@ -248,6 +248,7 @@ QUEUES = {
     "no_location": "a.has_gps = 0",
     "unreadable": "a.status <> 'ok'",
     "near_duplicates": "EXISTS (SELECT 1 FROM main.dup_members d WHERE d.hash = a.hash)",
+    "restored": "EXISTS (SELECT 1 FROM main.res_jobs j WHERE j.hash = a.hash AND j.status = 'done')",
 }
 # Versions of a near-duplicate group other than the one kept (ADR 0011).
 OTHER_VERSION = "EXISTS (SELECT 1 FROM main.dup_members d WHERE d.hash = a.hash AND d.best = 0)"
@@ -299,13 +300,16 @@ class Filters:
 
 
 ASSET_COLS = ("a.hash, a.kind, a.date, a.date_source, a.width, a.height, a.duration, a.thumb, a.nonpersonal, "
-              "(SELECT d.best FROM main.dup_members d WHERE d.hash = a.hash)")
+              "(SELECT d.best FROM main.dup_members d WHERE d.hash = a.hash), "
+              "(SELECT r.turns FROM main.rotations r WHERE r.hash = a.hash), "
+              "(SELECT COUNT(*) FROM main.res_jobs j WHERE j.hash = a.hash AND j.status = 'done')")
 DUP_STATE = {None: None, 1: "kept", 0: "version"}
 
 
 def _item(r):
     return {"hash": r[0], "kind": r[1], "date": r[2], "date_source": r[3], "width": r[4], "height": r[5],
-            "duration": r[6], "thumb": bool(r[7]), "nonpersonal": bool(r[8]), "dup": DUP_STATE[r[9]]}
+            "duration": r[6], "thumb": bool(r[7]), "nonpersonal": bool(r[8]), "dup": DUP_STATE[r[9]],
+            "rotation": r[10] or 0, "restored": r[11]}
 
 
 def days(con, f):
@@ -396,6 +400,7 @@ def asset(con, h):
             "date": cat[0] if cat else None, "date_source": cat[1] if cat else None,
             "suspicious": bool(cat[2]) if cat else False, "camera": cat[3] if cat else None,
             "has_gps": bool(cat[4]) if cat else False,
+            "rotation": rotations.get(con, h),
             "instances": instances}
 
 

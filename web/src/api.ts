@@ -13,6 +13,8 @@ export interface Item {
   thumb: boolean;
   nonpersonal: boolean;
   dup: "kept" | "version" | null; // near duplicates (ADR 0011)
+  rotation: number; // quarter turns clockwise chosen by the user (ADR 0014)
+  restored: number; // finished restorations (ADR 0013)
 }
 
 export interface Source {
@@ -39,7 +41,14 @@ export interface Summary {
 }
 
 export type Queue =
-  "no_date" | "filename_date" | "approx_date" | "suspicious_date" | "no_location" | "unreadable" | "near_duplicates";
+  | "no_date"
+  | "filename_date"
+  | "approx_date"
+  | "suspicious_date"
+  | "no_location"
+  | "unreadable"
+  | "near_duplicates"
+  | "restored";
 
 export interface Days {
   days: [string, number, number][]; // day, count, suspicious
@@ -67,6 +76,7 @@ export interface AssetDetail {
   suspicious: boolean;
   camera: string | null;
   has_gps: boolean;
+  rotation: number;
   instances: Instance[];
   duplicates: Membership;
   prev: string | null;
@@ -153,6 +163,7 @@ export interface RestoreModel {
 }
 
 export interface RestoreStatus {
+  seconds_per_megapixel?: Record<string, number>; // from earlier runs without faces
   available: boolean;
   reason?: string;
   where?: string;
@@ -167,7 +178,7 @@ export interface RestoreJob {
   model: string | null;
   scale: number;
   faces: boolean;
-  status: "queued" | "running" | "done" | "failed";
+  status: "queued" | "running" | "done" | "failed" | "stopped";
   error: string | null;
   created: number;
   finished: number | null;
@@ -176,6 +187,32 @@ export interface RestoreJob {
   width: number | null;
   height: number | null;
   runner: string | null;
+  rotation: number; // quarter turns the original was given before the run (ADR 0014)
+  progress?: RestoreProgress | null; // while running
+  note?: string; // queued: why it has not started
+}
+
+// A run in the list of every photo's runs: with the photo's file name and timeline date.
+export interface QueuedJob extends RestoreJob {
+  name: string | null;
+  date: string | null;
+}
+
+export interface RestoreOverview {
+  active: QueuedJob[]; // queued and running, in the order they will run
+  recent: QueuedJob[]; // done, failed or stopped, newest first
+}
+
+export interface RestoreProgress {
+  stage: string;
+  done?: number;
+  total?: number;
+  percent?: number | null;
+  elapsed?: number;
+  eta?: number | null;
+  stopping?: boolean;
+  unreachable?: boolean;
+  note?: string;
 }
 
 export interface Filters {
@@ -257,6 +294,7 @@ export const api = {
       { method: action ? "POST" : "DELETE" },
     ),
   restoreStatus: () => get<RestoreStatus>("/api/restore"),
+  restoreOverview: () => get<RestoreOverview>("/api/restorations"),
   restorations: (h: string) => get<{ items: RestoreJob[] }>(`/api/assets/${h}/restorations`).then((r) => r.items),
   restore: (h: string, model: string | null, scale: number, faces: boolean) =>
     get<RestoreJob>(`/api/assets/${h}/restorations`, undefined, {
@@ -264,11 +302,22 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, scale, faces }),
     }),
+  rotate: (h: string, turns: number) =>
+    get<{ rotation: number }>(`/api/assets/${h}/rotation`, undefined, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ turns }),
+    }).then((r) => r.rotation),
+  stopRestoration: (id: number) =>
+    get<{ progress: RestoreProgress }>(`/api/restorations/${id}/stop`, undefined, { method: "POST" }),
   deleteRestoration: (id: number) => get<{ deleted: number }>(`/api/restorations/${id}`, undefined, { method: "DELETE" }),
 };
 
-export const thumbUrl = (h: string) => `/api/assets/${h}/thumb`;
-export const previewUrl = (h: string) => `/api/assets/${h}/preview`;
+// r: the rotation to draw (ADR 0014); it also keys the browser cache. Without it the server uses the stored one.
+export const thumbUrl = (h: string, r?: number) => `/api/assets/${h}/thumb${r === undefined ? "" : `?r=${r}`}`;
+export const previewUrl = (h: string, r?: number) => `/api/assets/${h}/preview${r === undefined ? "" : `?r=${r}`}`;
 export const originalUrl = (h: string) => `/api/assets/${h}/original`;
-export const restoredUrl = (id: number, download = false) =>
-  `/api/restorations/${id}/image${download ? "?download=true" : ""}`;
+// v: when the run was created. Run ids start again at 1 in every memento.db, so the id alone would let the
+// browser show a picture cached from another database served on the same address.
+export const restoredUrl = (j: { id: number; created: number }, download = false) =>
+  `/api/restorations/${j.id}/image?v=${Math.round(j.created * 1000)}${download ? "&download=true" : ""}`;
