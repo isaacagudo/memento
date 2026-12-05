@@ -16,7 +16,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class ModelInfo:
     id: str
-    kind: str          # "sr" (super-resolution), "face" (face restoration) or "detector"
+    kind: str          # "sr" (super-resolution), "face" (face restoration), "detector" or "recognizer"
     file: str
     sha256: str
     label: str
@@ -42,9 +42,12 @@ MODELS = {m.id: m for m in (
     ModelInfo("yunet", "detector", "face_detection_yunet_2023mar.onnx",
               "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
               "YuNet face detector", "MIT"),
+    ModelInfo("sface", "recognizer", "face_recognition_sface_2021dec.onnx",
+              "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+              "SFace face recognizer", "Apache-2.0", note="tells whether two faces are the same person (ADR 0015)"),
 )}
 
-FACE_MODEL, DETECTOR = "codeformer", "yunet"
+FACE_MODEL, DETECTOR, RECOGNIZER = "codeformer", "yunet", "sface"
 
 
 class ModelError(Exception):
@@ -103,4 +106,4 @@ def sha256_file(path):
 def describe():
     """Public description of the models, for the API."""
     return [{"id": m.id, "kind": m.kind, "label": m.label, "licence": m.licence, "scale": m.scale, "note": m.note}
-            for m in MODELS.values() if m.kind != "detector"]
+            for m in MODELS.values() if m.kind in ("sr", "face")]

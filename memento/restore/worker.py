@@ -46,6 +46,18 @@ def create_worker_app(runner, token):
         """Stop the run in progress at the next tile or face (a model still loading finishes loading first)."""
         return {"stopping": runner.cancel()}
 
+    @app.post("/faces")
+    async def faces(request: Request):
+        """Where the faces of one picture are, and an identity vector for each (ADR 0015). Kept nowhere."""
+        body = await request.body()
+        if not body or len(body) > MAX_BODY:
+            raise HTTPException(400 if not body else 413, "send one picture as the request body")
+        try:
+            from starlette.concurrency import run_in_threadpool
+            return await run_in_threadpool(runner.faces, body)
+        except Exception as err:  # noqa: BLE001  a missing model or an unreadable picture, reported to memento
+            raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
+
     @app.post("/restore")
     async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0"):
         try:

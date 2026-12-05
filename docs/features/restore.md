@@ -31,7 +31,8 @@ the viewer. Each result is a new picture kept by memento; the original is never 
 | `swinir-l` | SwinIR-L, real-world x4 GAN | Most detail; several times slower | Apache-2.0 |
 | `esrgan-x4plus` | Real-ESRGAN x4plus | Strong; painterly on noisy photos | BSD-3-Clause |
 | `codeformer` | CodeFormer, fidelity 0.7 | Faces; rebuilds features, may change the likeness | S-Lab 1.0, non-commercial only |
-| `yunet` | YuNet face detector | Finds faces for `codeformer` | MIT |
+| `yunet` | YuNet face detector | Finds faces for `codeformer` and for the face index ([faces.md](faces.md)) | MIT |
+| `sface` | SFace face recognizer | Tells whether two faces are the same person ([faces.md](faces.md)) | Apache-2.0 |
 
 Files (in the models folder), each checked by SHA-256 before first use:
 
@@ -42,9 +43,10 @@ Files (in the models folder), each checked by SHA-256 before first use:
 | `RealESRGAN_x4plus_128.onnx` (67 MB) | `7a0dbc57329d73e830c06e637c36968aa4bbfa3ee9e3f059f14535e4bd1fc234` |
 | `CodeFormer_w0.7_512.onnx` (377 MB) | `452016fa794da6fc159dc2ffa9943dc385545b269dcd95bc84da1bd7f88763ad` |
 | `face_detection_yunet_2023mar.onnx` | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
+| `face_recognition_sface_2021dec.onnx` (37 MB) | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
 
 `scripts/export_restore_models.py` rebuilds the four converted files from the official weights (PyTorch needed
-once, only for the conversion) and copies YuNet from OpenCV Zoo. A missing file only hides its model.
+once, only for the conversion) and copies YuNet and SFace from OpenCV Zoo. A missing file only hides its model.
 
 ## How it works
 

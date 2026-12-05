@@ -2,8 +2,22 @@
 // metadata from archivero and, when ExifTool is installed, the raw tags. Photos can be restored with local
 // models and each result compared with the original (Restore.tsx).
 
-import { useCallback, useEffect, useState } from "react";
-import { api, AssetDetail, Filters, Item, originalUrl, previewUrl, RawTags, RestoreJob, RestoreModel, thumbUrl } from "./api";
+import { ReactNode, useCallback, useEffect, useState } from "react";
+import {
+  api,
+  AssetDetail,
+  Face,
+  Filters,
+  Item,
+  originalUrl,
+  Picking,
+  previewUrl,
+  RawTags,
+  RestoreJob,
+  RestoreModel,
+  thumbUrl,
+} from "./api";
+import { FaceOverlay, FacesPanel, RefPicker, useFaces } from "./Faces";
 import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, timestamp } from "./format";
 import { Compare, jobLabel, RestorePanel, Side } from "./Restore";
 
@@ -14,11 +28,24 @@ interface Props {
   onGo: (hash: string) => void;
   onCompare: (hash: string) => void;
   onPatch: (hash: string, patch: Partial<Item>) => void; // the timeline shows a rotation or restoration at once
+  picking: Picking | null; // choosing references for a face (kept while moving between photos)
+  onPicking: (p: Picking | null) => void;
 }
 
-export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch }: Props) {
+function storedBoxes() {
+  try {
+    return localStorage.getItem("memento.faceboxes") !== "0";
+  } catch {
+    return true;
+  }
+}
+
+export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, picking, onPicking }: Props) {
   const [a, setA] = useState<AssetDetail | null>(null);
   const [error, setError] = useState("");
+  const [showBoxes, setShowBoxes] = useState(storedBoxes);
+  const [refStamp, setRefStamp] = useState(0);
+  const [chosen, setChosen] = useState<number[]>([]);
   const [cmp, setCmp] = useState<{ job: RestoreJob; label: string; others: Side[] } | null>(null);
   useEffect(() => setCmp(null), [hash]);
   const count = useCallback((n: number) => onPatch(hash, { restored: n }), [hash, onPatch]);
@@ -45,6 +72,35 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch }: Pro
   }, [a, onClose, onGo]);
 
   const m = a && a.media.hash === hash ? a.media : null;
+  const isPhoto = m?.kind === "image" || m?.kind === "raw";
+  const faces = useFaces(hash, m ? a?.rotation : undefined, isPhoto);
+  const boxes = (on: boolean) => {
+    setShowBoxes(on);
+    try {
+      localStorage.setItem("memento.faceboxes", on ? "1" : "0");
+    } catch {
+      /* not kept */
+    }
+  };
+  const toggleFace = (f: Face) =>
+    api.markFace(f.id, !f.important).then(
+      (r) => faces.patch(f.id, { important: r.important }),
+      (e) => setError(String(e)),
+    );
+  const addRef = (f: Face) => {
+    if (!picking) return;
+    api
+      .faceSuggestions(picking.face, 3, false)
+      .then((s) => {
+        const ids = s.chosen.map((c) => c.id);
+        return ids.includes(f.id) ? null : api.setRefs(picking.face, [...ids, f.id]);
+      })
+      .then(
+        () => setRefStamp((n) => n + 1),
+        (e) => setError(String(e)),
+      );
+  };
+  const facesShown = isPhoto && showBoxes && !cmp && faces.data && !faces.data.stale ? faces.data.faces : [];
   return (
     <div className="viewer" role="dialog" aria-modal="true" aria-label="Viewer">
       <div className="stage">
@@ -53,7 +109,10 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch }: Pro
         ) : cmp && cmp.job.hash === hash ? (
           <Compare hash={hash} job={cmp.job} label={cmp.label} others={cmp.others} />
         ) : (
-          <img key={hash} src={previewUrl(hash, m?.hash === hash ? a?.rotation : undefined)} alt="" />
+          <div className="photo">
+            <img key={hash} src={previewUrl(hash, m?.hash === hash ? a?.rotation : undefined)} alt="" />
+            {facesShown.length > 0 && <FaceOverlay faces={facesShown} picking={picking} onToggle={toggleFace} />}
+          </div>
         )}
         <button className="nav prev" disabled={!a?.prev} onClick={() => a?.prev && onGo(a.prev)} aria-label="Previous">
           ‹
@@ -67,9 +126,31 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch }: Pro
       </div>
       <aside className="panel">
         {error && <p className="error">{error}</p>}
+        {picking && <RefPicker
+            picking={picking}
+            hash={hash}
+            stamp={refStamp}
+            onGo={onGo}
+            onDone={() => onPicking(null)}
+            onChosen={setChosen}
+          />}
         {a && m && (
           <Details
             a={a}
+            facesPanel={
+              isPhoto && (
+                <FacesPanel
+                  hash={hash}
+                  faces={faces}
+                  showBoxes={showBoxes}
+                  onShowBoxes={boxes}
+                  picking={picking}
+                  onPick={onPicking}
+                  onAddRef={addRef}
+                  chosen={picking ? chosen : []}
+                />
+              )
+            }
             onCompare={onCompare}
             onRotate={(turns) =>
               api.rotate(hash, turns).then(
@@ -104,6 +185,7 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch }: Pro
 
 interface DetailsProps {
   a: AssetDetail;
+  facesPanel: ReactNode;
   onCompare: (hash: string) => void;
   onRotate: (turns: number) => void;
   onCount: (done: number) => void;
@@ -113,7 +195,7 @@ interface DetailsProps {
 
 const TURNED = ["", "turned right", "upside down", "turned left"];
 
-function Details({ a, onCompare, onRotate, onCount, selected, onSelect }: DetailsProps) {
+function Details({ a, facesPanel, onCompare, onRotate, onCount, selected, onSelect }: DetailsProps) {
   const m = a.media;
   const flags: string[] = [];
   if (m.nonpersonal) flags.push(`Not personal (${String(m.nonpersonal_why ?? "").replace(/,/g, ", ")})`);
@@ -200,6 +282,7 @@ function Details({ a, onCompare, onRotate, onCount, selected, onSelect }: Detail
           )}
         </div>
       )}
+      {facesPanel}
       {(m.kind === "image" || m.kind === "raw") && (
         <RestorePanel
           hash={m.hash as string}

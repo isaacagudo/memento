@@ -10,7 +10,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 3                 # memento.db (2: near duplicates and their decisions; 3: rotations)
+SCHEMA_VERSION = 4                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -125,6 +125,45 @@ CREATE TABLE IF NOT EXISTS rotations (
     hash       TEXT PRIMARY KEY,
     turns      INTEGER NOT NULL CHECK (turns BETWEEN 1 AND 3),
     decided_at REAL
+);
+
+-- Faces (engines/faces.py, ADR 0015): found in a photo, or in a restored picture, when the user asks (the viewer,
+-- or references wanted for a face). Boxes and landmarks are fractions (0-1) of the picture: for an original, as its
+-- own orientation shows it, before the user's rotation; for a restored picture, as that file shows it. The identity
+-- vector (SFace, 128 float32) only serves to compare faces here; it never leaves memento.db and its worker.
+CREATE TABLE IF NOT EXISTS faces (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    hash      TEXT NOT NULL,           -- the photo
+    job       INTEGER NOT NULL DEFAULT 0,  -- 0: the original; else the restoration run whose picture it is in
+    x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL,
+    points    TEXT NOT NULL,           -- JSON: eyes, nose tip and mouth corners (x, y) in the same frame
+    px        INTEGER,                 -- face width in pixels of the full-size picture
+    score     REAL,                    -- detector confidence
+    sharpness REAL,                    -- Laplacian variance of the aligned 112 px face
+    yaw       REAL,                    -- 0 frontal, about +-0.5 in profile
+    roll      REAL,                    -- degrees of the eye line as the picture was analysed (+-90: sideways)
+    embedding BLOB NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_faces_hash ON faces(hash, job);
+CREATE TABLE IF NOT EXISTS face_scans (
+    hash     TEXT NOT NULL,
+    job      INTEGER NOT NULL DEFAULT 0,
+    rotation INTEGER NOT NULL DEFAULT 0,   -- the user's rotation when it was analysed (another one: analyse again)
+    scanned  REAL NOT NULL,
+    faces    INTEGER,
+    error    TEXT,
+    PRIMARY KEY (hash, job)
+);
+-- Decisions: the faces that matter in a photo, and the references chosen for each.
+CREATE TABLE IF NOT EXISTS face_marks (
+    face       INTEGER PRIMARY KEY,
+    decided_at REAL
+);
+CREATE TABLE IF NOT EXISTS face_refs (
+    face     INTEGER NOT NULL,
+    ref      INTEGER NOT NULL,
+    added_at REAL,
+    PRIMARY KEY (face, ref)
 );
 """
 

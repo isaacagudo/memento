@@ -3,7 +3,7 @@
 
 Downloads the official PyTorch weights from the projects' GitHub releases, clones the repositories that define
 SwinIR and CodeFormer, exports each model with a fixed input tile, checks it against PyTorch, and copies the YuNet
-face detector from OpenCV Zoo. Needs PyTorch, timm, einops and onnx (only here, not to run memento):
+face detector and the SFace face recognizer from OpenCV Zoo. Needs PyTorch, timm, einops and onnx (only here, not to run memento):
 
     pip install torch timm einops onnx onnxruntime
     python scripts/export_restore_models.py --out ~/memento-models
@@ -35,6 +35,8 @@ WEIGHTS = {
     "codeformer.pth": "https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/codeformer.pth",
 }
 REPOS = {"SwinIR": "https://github.com/JingyunLiang/SwinIR", "CodeFormer": "https://github.com/sczhou/CodeFormer"}
+SFACE = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/"
+         "face_recognition_sface_2021dec.onnx")
 YUNET = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/"
          "face_detection_yunet_2023mar.onnx")
 
@@ -198,6 +200,7 @@ def main():
     export(Unit(n.eval(), 0.7), 512, "codeformer")
 
     fetch(YUNET, os.path.join(out, MODELS["yunet"].file))
+    fetch(SFACE, os.path.join(out, MODELS["sface"].file))
 
     local = {}
     for m in MODELS.values():

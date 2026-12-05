@@ -244,6 +244,70 @@ export function filterParams(f: Filters): URLSearchParams {
   return p;
 }
 
+// ---- faces and their references (ADR 0015) ----
+
+export interface FacesStatus {
+  available: boolean;
+  reason?: string;
+  queued?: number; // photos being analysed in the background
+  done?: number;
+  failed?: number;
+  waiting?: string | null; // the worker does not answer
+}
+
+export interface Face {
+  id: number;
+  box: [number, number, number, number]; // x, y, w, h: fractions of the photo as it is shown
+  px: number | null; // face width in pixels of the full-size picture
+  quality: number; // 0-1, as a reference
+  yaw: number | null;
+  sideways: boolean; // the eye line is vertical: turn the photo first
+  important: boolean;
+  refs: number[];
+}
+
+export interface PhotoFaces {
+  scanned: boolean;
+  stale: boolean; // analysed with another rotation
+  error: string | null;
+  rotation: number;
+  faces: Face[];
+  status: FacesStatus;
+}
+
+export interface FaceSuggestion {
+  id: number;
+  hash: string;
+  job: number; // 0: the original photo; else the restoration run whose picture it is in
+  date: string | null;
+  days: number | null; // from the face's photo
+  similarity: number;
+  person: number; // faces around are grouped by presumed person, the most similar person first
+  person_similarity: number;
+  match: "likely" | "possible" | "best guess" | "weak"; // of its person
+  quality: number;
+  px: number | null;
+  yaw: number | null;
+  restored: boolean;
+  better: boolean; // better quality than the face it would help
+  chosen: boolean;
+  outside: boolean; // chosen by hand, outside the window
+  score: number;
+}
+
+export interface FaceSuggestions {
+  face: { id: number; hash: string; quality: number; px: number | null; yaw: number | null };
+  chosen: FaceSuggestion[];
+  suggestions: FaceSuggestion[];
+  window: { days: number; dated: boolean; photos: number; unscanned: number };
+  status: FacesStatus;
+}
+
+export interface Picking {
+  face: number; // the face whose references are being chosen
+  hash: string; // its photo
+}
+
 async function get<T>(path: string, params?: URLSearchParams, init?: RequestInit): Promise<T> {
   const q = params && [...params].length ? "?" + params.toString() : "";
   const r = await fetch(path + q, { credentials: "same-origin", ...init });
@@ -302,6 +366,32 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, scale, faces }),
     }),
+  faces: (h: string) => get<PhotoFaces>(`/api/assets/${h}/faces`),
+  scanFaces: (h: string, force = false) =>
+    get<PhotoFaces>(`/api/assets/${h}/faces/scan`, new URLSearchParams(force ? { force: "true" } : {}), {
+      method: "POST",
+    }),
+  markFace: (id: number, important: boolean) =>
+    get<{ important: boolean }>(`/api/faces/${id}`, undefined, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ important }),
+    }),
+  setRefs: (id: number, refs: number[]) =>
+    get<{ refs: number[] }>(`/api/faces/${id}/refs`, undefined, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refs }),
+    }),
+  faceSuggestions: (id: number, days: number, weak: boolean) =>
+    get<FaceSuggestions>(
+      `/api/faces/${id}/suggestions`,
+      new URLSearchParams({ days: String(days), weak: String(weak) }),
+    ),
+  scanNearby: (id: number, days: number) =>
+    get<{ queued: number; status: FacesStatus }>(`/api/faces/${id}/scan-nearby`, new URLSearchParams({ days: String(days) }), {
+      method: "POST",
+    }),
   rotate: (h: string, turns: number) =>
     get<{ rotation: number }>(`/api/assets/${h}/rotation`, undefined, {
       method: "PUT",
@@ -321,3 +411,5 @@ export const originalUrl = (h: string) => `/api/assets/${h}/original`;
 // browser show a picture cached from another database served on the same address.
 export const restoredUrl = (j: { id: number; created: number }, download = false) =>
   `/api/restorations/${j.id}/image?v=${Math.round(j.created * 1000)}${download ? "&download=true" : ""}`;
+// A face, upright as its photo is shown (the server reads the stored rotation; no browser cache).
+export const faceUrl = (id: number) => `/api/faces/${id}/crop`;

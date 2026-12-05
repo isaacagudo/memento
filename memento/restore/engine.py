@@ -14,7 +14,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 
-from .models import DETECTOR, FACE_MODEL, MODELS, ModelDir, ModelError
+from .models import DETECTOR, FACE_MODEL, MODELS, RECOGNIZER, ModelDir, ModelError
 
 SCALES = (1, 2, 4)
 MAX_SR_MEGAPIXELS = 2.5      # input size for super-resolution: x4 of 2.5 MP is 40 MP, about 0.5 GB while blending
@@ -296,6 +296,15 @@ class Restorer:
         self.models, self.backend = models, backend
         self._sessions = {}
         self._lock = threading.Lock()
+        self._analyzer = None
+
+    def analyzer(self):
+        """The face analyzer (ADR 0015), created on first use."""
+        with self._lock:
+            if self._analyzer is None:
+                from .faces import FaceAnalyzer
+                self._analyzer = FaceAnalyzer(self.models.path(DETECTOR), self.models.path(RECOGNIZER))
+            return self._analyzer
 
     def _session(self, model_id):
         with self._lock:
@@ -377,6 +386,15 @@ class LocalRunner:
         p.cancel()
         return True
 
+    def faces(self, data):
+        """The faces of a picture (restore/faces.py). Not queued behind a restoration: it takes a fraction of a
+        second and only needs the CPU."""
+        t = time.perf_counter()
+        out = self.restorer.analyzer()(data)
+        log.debug("faces: %d in a %dx%d picture, %.2f s", len(out["faces"]), out["width"], out["height"],
+                  time.perf_counter() - t)
+        return out
+
     def run(self, png, opts: Options):
         with self._busy:
             t = time.perf_counter()
@@ -422,7 +440,7 @@ class WorkerClient:
         req = urllib.request.Request(self.url + path + q, data=data, method="POST" if data is not None else "GET")
         req.add_header("Authorization", "Bearer " + self.token)
         if data:
-            req.add_header("Content-Type", "image/png")
+            req.add_header("Content-Type", "application/octet-stream" if path == "/faces" else "image/png")
         try:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
                 return r.read(), r.headers
@@ -464,6 +482,10 @@ class WorkerClient:
     def cancel(self):
         body, _ = self._request("/cancel", data=b"", timeout=10)
         return bool(json.loads(body).get("stopping"))
+
+    def faces(self, data):
+        body, _ = self._request("/faces", data=data, timeout=120)
+        return json.loads(body)
 
     def run(self, png, opts: Options):
         t = time.perf_counter()
