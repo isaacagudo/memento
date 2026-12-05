@@ -84,10 +84,10 @@ collection, indexes it with archivero and links memento to it; then `cd /tmp/mem
 Optional: [ExifTool](https://exiftool.org) for the raw tags (`[all]` brings `pyexiftool`), `pillow-heif` for HEIC,
 and ffmpeg so archivero can index videos.
 
-Optional restoration (M7): put the model files in a folder (`python scripts/export_restore_models.py --out
-~/memento-models` builds them from the official weights) and start `memento serve --models ~/memento-models`, or run
-`memento worker --models ~/memento-models --listen <private ip> --provider coreml` on a faster machine and
-`memento serve --worker http://<that ip>:8766`. See [docs/features/restore.md](docs/features/restore.md).
+Optional restoration (M7): `memento models get` asks which models to download (Enter takes the recommended ones,
+about 420 MB) into `~/memento-models` and checks each file's SHA-256. Then start `memento serve --models
+~/memento-models`, or run `memento worker --listen <private ip> --provider coreml` on a faster machine (it offers the
+download itself on first start) and `memento serve --worker http://<that ip>:8766`. See [docs/features/restore.md](docs/features/restore.md).
 
 ## 🧭 How it works
 

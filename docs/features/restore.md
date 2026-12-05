@@ -97,10 +97,20 @@ of the last runs of that model without faces (`seconds_per_megapixel` in `GET /a
 ## Commands
 
 ```
-memento worker --models ~/memento-models --listen 192.168.64.1 --provider coreml   # on the Mac
+memento models get                                                                 # choose and download the models
+memento models                                                                     # what is in the folder
+memento worker --listen 192.168.64.1 --provider coreml                             # on the Mac
 memento serve --worker http://192.168.64.1:8766                                     # on the VM
 memento serve --models ~/memento-models                                             # or: run them here
 ```
+
+`memento models get` lists the models with their size, licence and whether they are present, and asks which to
+download: numbers, `all`, or Enter for the recommended ones (general v3, CodeFormer, YuNet, SFace: about 420 MB).
+`memento models get swinir-l` names them; `--yes` takes the recommended ones without asking; `--dir` picks another
+folder than `~/memento-models`. Each file is written as `.part` and kept only if its SHA-256 matches. YuNet and SFace
+come from OpenCV Zoo; the four models converted to ONNX come from the `models-v1` release of memento
+(`MEMENTO_MODELS_URL` points every download at a mirror folder). `memento worker` uses `~/memento-models` by default
+and, on a terminal, offers the download when the folder is empty.
 
 Copy `~/.config/memento/worker-token` from the worker machine to the same path on the memento machine (or point
 `--worker-token-file` at it).

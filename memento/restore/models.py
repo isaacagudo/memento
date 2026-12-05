@@ -12,6 +12,12 @@ import os
 import threading
 from dataclasses import dataclass
 
+# Where 'memento models get' downloads the files from. The four models converted to ONNX by
+# scripts/export_restore_models.py are published as assets of a memento release; YuNet and SFace come from OpenCV
+# Zoo. MEMENTO_MODELS_URL (a folder URL, http(s) or file) replaces every source, for a mirror.
+RELEASE = "https://github.com/isaacagudo/memento/releases/download/models-v1/"
+OPENCV_ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+
 
 @dataclass(frozen=True)
 class ModelInfo:
@@ -24,27 +30,41 @@ class ModelInfo:
     scale: int = 1     # sr: output / input size
     note: str = ""
     accelerate: bool = True   # False: always on the CPU (CoreML splits the model into many parts and runs it slower)
+    size: int = 0             # bytes, for the download
+    url: str = ""             # default: the memento release
+    recommended: bool = True  # offered first by 'memento models get'
+
+    def source(self):
+        mirror = os.environ.get("MEMENTO_MODELS_URL")
+        if mirror:
+            return mirror.rstrip("/") + "/" + self.file
+        return self.url or RELEASE + self.file
 
 
 MODELS = {m.id: m for m in (
     ModelInfo("general-x4v3", "sr", "realesr-general-x4v3-dn0.5_256.onnx",
               "52b9ff12b7bfc9d35f6731abecd3e57464407dd05a8475fe3f96742cf09e3530",
-              "Real-ESRGAN general v3", "BSD-3-Clause", 4, "fast and natural, mild noise removal"),
+              "Real-ESRGAN general v3", "BSD-3-Clause", 4, "fast and natural, mild noise removal", size=4866394),
     ModelInfo("swinir-l", "sr", "SwinIR-L_realx4_128.onnx",
               "f3cfe132855eda3b8c57725564bf86ef53eb7dfff8d4f6ad8549d0dbb6f7d552",
-              "SwinIR-L", "Apache-2.0", 4, "most detail, slow", accelerate=False),
+              "SwinIR-L", "Apache-2.0", 4, "most detail, slow", accelerate=False, size=129644223,
+              recommended=False),
     ModelInfo("esrgan-x4plus", "sr", "RealESRGAN_x4plus_128.onnx",
               "7a0dbc57329d73e830c06e637c36968aa4bbfa3ee9e3f059f14535e4bd1fc234",
-              "Real-ESRGAN x4plus", "BSD-3-Clause", 4, "strong, painterly on noisy photos"),
+              "Real-ESRGAN x4plus", "BSD-3-Clause", 4, "strong, painterly on noisy photos", size=67046612,
+              recommended=False),
     ModelInfo("codeformer", "face", "CodeFormer_w0.7_512.onnx",
               "452016fa794da6fc159dc2ffa9943dc385545b269dcd95bc84da1bd7f88763ad",
-              "CodeFormer", "S-Lab License 1.0 (non-commercial use only)", 1, "rebuilds faces; may change features"),
+              "CodeFormer", "S-Lab License 1.0 (non-commercial use only)", 1, "rebuilds faces; may change features",
+              size=376839545),
     ModelInfo("yunet", "detector", "face_detection_yunet_2023mar.onnx",
               "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
-              "YuNet face detector", "MIT"),
+              "YuNet face detector", "MIT", note="finds faces", size=232589,
+              url=OPENCV_ZOO + "face_detection_yunet/face_detection_yunet_2023mar.onnx"),
     ModelInfo("sface", "recognizer", "face_recognition_sface_2021dec.onnx",
               "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
-              "SFace face recognizer", "Apache-2.0", note="tells whether two faces are the same person (ADR 0015)"),
+              "SFace face recognizer", "Apache-2.0", note="tells whether two faces are the same person (ADR 0015)",
+              size=38696353, url=OPENCV_ZOO + "face_recognition_sface/face_recognition_sface_2021dec.onnx"),
 )}
 
 FACE_MODEL, DETECTOR, RECOGNIZER = "codeformer", "yunet", "sface"
