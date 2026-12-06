@@ -2,10 +2,11 @@
 """Rebuild memento's restoration models (ADR 0013) as ONNX files from the official weights.
 
 Downloads the official PyTorch weights from the projects' GitHub releases, clones the repositories that define
-SwinIR and CodeFormer, exports each model with a fixed input tile, checks it against PyTorch, and copies the YuNet
-face detector from OpenCV Zoo. Needs PyTorch, timm, einops and onnx (only here, not to run memento):
+SwinIR, CodeFormer and DMDNet, exports each model with a fixed input tile, checks it against PyTorch, and copies the
+YuNet face detector and the SFace face recognizer from OpenCV Zoo. Needs PyTorch, torchvision, scipy, timm, einops and
+onnx (only here, not to run memento):
 
-    pip install torch timm einops onnx onnxruntime
+    pip install torch torchvision scipy timm einops onnx onnxruntime
     python scripts/export_restore_models.py --out ~/memento-models
 
 Files whose bytes differ from memento's recorded SHA-256 (another PyTorch version can serialize differently) are
@@ -33,8 +34,16 @@ WEIGHTS = {
     "swinir_realL_x4_gan.pth": "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/"
                                "003_realSR_BSRGAN_DFOWMFC_s64w8_SwinIR-L_x4_GAN.pth",
     "codeformer.pth": "https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/codeformer.pth",
+    "DMDNet.pth": "https://github.com/csxmli2016/DMDNet/releases/download/v1/DMDNet.pth",
 }
-REPOS = {"SwinIR": "https://github.com/JingyunLiang/SwinIR", "CodeFormer": "https://github.com/sczhou/CodeFormer"}
+REPOS = {"SwinIR": "https://github.com/JingyunLiang/SwinIR", "CodeFormer": "https://github.com/sczhou/CodeFormer",
+         "DMDNet": "https://github.com/csxmli2016/DMDNet"}
+# DMDNet's eye, eye, nose and mouth boxes in a 512 px face aligned by five points (FFHQ template): faces are aligned
+# before the model, so the boxes are the same for every face and no 68-point landmark detector is needed (ADR 0016).
+DMDNET_BOXES = [[148, 184, 234, 269], [275, 184, 361, 270], [224, 276, 286, 338], [195, 318, 315, 437]]
+DMDNET_KEYS = ["%s%d%s" % (c, s, kv) for s in (256, 128, 64) for c in ("LE", "RE", "MO") for kv in ("Key", "Value")]
+SFACE = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/"
+         "face_recognition_sface_2021dec.onnx")
 YUNET = ("https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/"
          "face_detection_yunet_2023mar.onnx")
 
@@ -197,7 +206,10 @@ def main():
     n.load_state_dict(params(w["codeformer.pth"]))
     export(Unit(n.eval(), 0.7), 512, "codeformer")
 
+    export_dmdnet(os.path.join(work, "DMDNet"), w["DMDNet.pth"], out, MODELS)
+
     fetch(YUNET, os.path.join(out, MODELS["yunet"].file))
+    fetch(SFACE, os.path.join(out, MODELS["sface"].file))
 
     local = {}
     for m in MODELS.values():
@@ -213,6 +225,102 @@ def main():
     elif os.path.isfile(path):
         os.remove(path)
     print("Models in %s. Start: memento worker --models %s" % (out, out))
+
+
+def store_half(path, min_size=1024):
+    """Store the model's weights as float16, each cast back to float32 inside the graph (ONNX Runtime folds the casts
+    when it loads the model): half the download, the same computation, outputs within 1e-3."""
+    import numpy as np
+    import onnx
+    from onnx import TensorProto, helper, numpy_helper
+
+    m = onnx.load(path)
+    g = m.graph
+    inits, casts = [], []
+    for init in g.initializer:
+        if init.data_type == TensorProto.FLOAT and int(np.prod(init.dims)) >= min_size:
+            half = numpy_helper.from_array(numpy_helper.to_array(init).astype(np.float16), init.name + "_fp16")
+            inits.append(half)
+            casts.append(helper.make_node("Cast", [half.name], [init.name], to=TensorProto.FLOAT))
+        else:
+            inits.append(init)
+    del g.initializer[:]
+    g.initializer.extend(inits)
+    nodes = list(g.node)
+    del g.node[:]
+    g.node.extend(casts + nodes)
+    onnx.save(m, path)
+
+
+def export_dmdnet(repo, weights, out, MODELS):
+    """DMDNet in two models: one reference -> its dictionary entries ("dmdnet-dict"); the aligned face and the
+    entries of 1 to 8 references -> the restored face ("dmdnet"). Inputs and outputs in [-1, 1]."""
+    import types
+
+    import numpy as np
+    import onnxruntime as ort
+    import torch
+    import torch.nn.functional as F
+
+    sys.path.insert(0, repo)
+    from models.DMDNet import DMDNet
+
+    torch.set_grad_enabled(False)
+    net = DMDNet().eval()
+    net.load_state_dict(torch.load(weights, map_location="cpu"), strict=True)
+    box = torch.tensor([DMDNET_BOXES])
+
+    def read_mem(self, k, v, q):
+        # DMDNet's readMem, with the number of entries (references) read from the graph instead of traced as a
+        # constant (it scales the softmax), so one model takes any number of references
+        sim = F.conv2d(q, k)
+        score = F.softmax(sim / torch.sqrt(torch._shape_as_tensor(sim)[1].to(sim.dtype)), dim=1)
+        sb = score.size(0)
+        v_in = v.reshape(v.size(0), -1).unsqueeze(0).repeat(sb, 1, 1)
+        out = torch.bmm(score.reshape(sb, -1).unsqueeze(1), v_in).squeeze(1)
+        return out.reshape(sb, v.size(1), v.size(2), v.size(3)), None
+    net.readMem = types.MethodType(read_mem, net)
+
+    class Dict(torch.nn.Module):   # the network as a submodule: its weights are the model's, not constants
+        def __init__(s):
+            super().__init__(); s.net = net
+
+        def forward(s, ref):
+            mem = dict(kv for m in s.net.memorize(ref, box) for kv in m.items())
+            return tuple(mem[k] for k in DMDNET_KEYS)
+
+    class Restore(torch.nn.Module):
+        def __init__(s):
+            super().__init__(); s.net = net
+
+        def forward(s, lq, *entries):
+            d = dict(zip(DMDNET_KEYS, entries))
+            sp = [{k: d[k] for k in DMDNET_KEYS if k[2:].startswith(str(size))} for size in (256, 128, 64)]
+            return s.net(lq=lq, loc=box, sp_256=sp[0], sp_128=sp[1], sp_64=sp[2])[1]
+
+    rng = np.random.default_rng(0)
+    faces = torch.from_numpy(rng.uniform(-1, 1, (4, 3, 512, 512)).astype(np.float32))
+    dict_path = os.path.join(out, MODELS["dmdnet-dict"].file)
+    main_path = os.path.join(out, MODELS["dmdnet"].file)
+    torch.onnx.export(Dict().eval(), (faces[:1],), dict_path, input_names=["reference"], output_names=DMDNET_KEYS,
+                      opset_version=17, dynamo=False)
+    entries = [torch.cat(e) for e in zip(*[Dict()(faces[i:i + 1]) for i in range(1, 4)])]
+    torch.onnx.export(Restore().eval(), (faces[:1], *entries), main_path, input_names=["face"] + DMDNET_KEYS,
+                      output_names=["restored"], dynamic_axes={k: {0: "references"} for k in DMDNET_KEYS},
+                      opset_version=17, dynamo=False)
+    for path in (dict_path, main_path):
+        store_half(path)
+    sd = ort.InferenceSession(dict_path, providers=["CPUExecutionProvider"])
+    sm = ort.InferenceSession(main_path, providers=["CPUExecutionProvider"])
+    for n in (1, 3):
+        refs = faces[1:1 + n]
+        sp = net.generate_specific_dictionary(sp_imgs=refs, sp_locs=box.repeat(n, 1, 1))
+        want = net(lq=faces[:1], loc=box, sp_256=sp[0], sp_128=sp[1], sp_64=sp[2])[1].numpy()
+        got_entries = [np.concatenate(e) for e in zip(*[sd.run(None, {"reference": refs[i:i + 1].numpy()})
+                                                         for i in range(n)])]
+        got = sm.run(None, {"face": faces[:1].numpy(), **dict(zip(DMDNET_KEYS, got_entries))})[0]
+        print("%-40s max diff vs PyTorch %.1e (%d references; weights as float16)" % (MODELS["dmdnet"].file,
+                                                                 float(np.abs(got - want).max()), n))
 
 
 if __name__ == "__main__":

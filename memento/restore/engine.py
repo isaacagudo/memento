@@ -12,9 +12,10 @@ import logging
 import os
 import threading
 import time
-from dataclasses import asdict, dataclass
+import zipfile
+from dataclasses import asdict, dataclass, field
 
-from .models import DETECTOR, FACE_MODEL, MODELS, ModelDir, ModelError
+from .models import DETECTOR, FACE_MODEL, MODELS, RECOGNIZER, REF_DICT, REF_MODEL, ModelDir, ModelError
 
 SCALES = (1, 2, 4)
 MAX_SR_MEGAPIXELS = 2.5      # input size for super-resolution: x4 of 2.5 MP is 40 MP, about 0.5 GB while blending
@@ -115,8 +116,11 @@ class Options:
     model: str | None = "general-x4v3"   # super-resolution model, or None for faces only
     scale: int = 2                        # final size against the original: 1, 2 or 4
     faces: bool = False                   # restore faces after super-resolution
+    references: bool = False              # faces sent with references: DMDNet with them (ADR 0016)
 
     def validate(self):
+        if self.references and not self.faces:
+            raise OptionsError("references are used when restoring faces")
         if self.scale not in SCALES:
             raise OptionsError("scale must be one of %s" % ", ".join(map(str, SCALES)))
         if self.model is None:
@@ -133,16 +137,59 @@ class Options:
         return self
 
     def to_params(self):
-        return {"model": self.model or "", "scale": str(self.scale), "faces": "1" if self.faces else "0"}
+        return {"model": self.model or "", "scale": str(self.scale), "faces": "1" if self.faces else "0",
+                "references": "1" if self.references else "0"}
 
     @classmethod
-    def from_params(cls, model=None, scale=2, faces=False):
-        faces = faces in (True, 1, "1", "true", "yes")
+    def from_params(cls, model=None, scale=2, faces=False, references=False):
+        yes = (True, 1, "1", "true", "yes")
         try:
             scale = int(scale)
         except (TypeError, ValueError):
             raise OptionsError("scale must be a number")
-        return cls(model or None, scale, faces).validate()
+        return cls(model or None, scale, faces in yes, references in yes).validate()
+
+
+@dataclass
+class References:
+    """The faces of a picture to restore with references of the same person (ADR 0016): for each face its five
+    points (eyes, nose, mouth corners, in the picture's pixels) and the keys of its references, in the user's order;
+    for each reference, a picture around it (JPEG) and its five points in that picture."""
+    faces: list = field(default_factory=list)       # [{"points": [[x, y]] * 5, "refs": [key, ...]}]
+    pictures: dict = field(default_factory=dict)    # key -> {"data": JPEG bytes, "points": [[x, y]] * 5}
+
+    def pack(self, png):
+        """One body for the worker: a zip with the picture, the references and their points."""
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+            z.writestr("picture.png", png)
+            z.writestr("references.json", json.dumps({
+                "faces": self.faces, "refs": {k: {"points": v["points"]} for k, v in self.pictures.items()}}))
+            for k, v in self.pictures.items():
+                z.writestr("refs/%s.jpg" % k, v["data"])
+        return buf.getvalue()
+
+    @classmethod
+    def unpack(cls, data):
+        """(PNG bytes, References) from a body made by pack()."""
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                plan = json.loads(z.read("references.json"))
+                pictures = {str(k): {"data": z.read("refs/%s.jpg" % k), "points": v["points"]}
+                            for k, v in plan.get("refs", {}).items()}
+                faces = [{"points": f["points"], "refs": [str(r) for r in f["refs"]]} for f in plan.get("faces", [])]
+                png = z.read("picture.png")
+        except (zipfile.BadZipFile, KeyError, ValueError, TypeError) as err:
+            raise OptionsError("not a picture with references: %s" % err)
+        refs = cls(faces, pictures)
+        refs.check()
+        return png, refs
+
+    def check(self):
+        for f in self.faces:
+            if len(f["points"]) != 5 or not f["refs"] or any(r not in self.pictures for r in f["refs"]):
+                raise OptionsError("each face needs five points and references sent with it")
+        return self
 
 
 def check_size(width, height, opts):
@@ -229,8 +276,45 @@ FACE_TEMPLATE = ((192.98138, 239.94708), (318.90277, 240.19360), (256.63416, 314
                  (201.26117, 371.41043), (313.08905, 371.15118))
 
 
+def align(cv2, np, rgb, points, size=512):
+    """The face of rgb whose five points are given, aligned to the 512 px template: (crop, affine matrix)."""
+    M, _ = cv2.estimateAffinePartial2D(np.asarray(points, np.float32).reshape(5, 2),
+                                       np.array(FACE_TEMPLATE, np.float32), method=cv2.LMEDS)
+    if M is None:
+        return None, None
+    crop = cv2.warpAffine(rgb, M, (size, size), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
+    return crop, M
+
+
+class ReferenceModel:
+    """DMDNet in two ONNX models (ADR 0016): each reference, aligned, becomes dictionary entries; the aligned face
+    is restored copying from the entries of its references. Pictures in [-1, 1]."""
+
+    def __init__(self, dict_session, session):
+        self.dict, self.sess = dict_session, session
+        self.ref_name = dict_session.get_inputs()[0].name
+        self.keys = [o.name for o in dict_session.get_outputs()]
+
+    @staticmethod
+    def _tensor(np, crop):
+        return np.ascontiguousarray((crop.astype(np.float32) / 127.5 - 1).transpose(2, 0, 1)[None])
+
+    def entries(self, np, crop, progress=None):
+        return self.dict.run(None, {self.ref_name: self._tensor(np, crop)},
+                             progress.run_options() if progress else None)
+
+    def __call__(self, np, crop, entries, progress=None):
+        """crop: the aligned face (uint8); entries: one list per reference, from entries()."""
+        feed = {"face": self._tensor(np, crop)}
+        for i, k in enumerate(self.keys):
+            feed[k] = np.concatenate([e[i] for e in entries])
+        y = self.sess.run(None, feed, progress.run_options() if progress else None)[0]
+        return np.clip((y[0].transpose(1, 2, 0) + 1) * 127.5, 0, 255)
+
+
 class FaceRestorer:
-    """Finds faces with YuNet, restores each aligned 512 px crop and pastes it back inside a soft oval."""
+    """Finds faces with YuNet, restores each aligned 512 px crop and pastes it back inside a soft oval. Faces sent
+    with references are restored with them (ReferenceModel); the others with CodeFormer."""
 
     def __init__(self, session, detector_path, min_face=24):
         import cv2
@@ -253,29 +337,61 @@ class FaceRestorer:
         _, faces = det.detect(cv2.cvtColor(small, cv2.COLOR_RGB2BGR))
         return [] if faces is None else [(f[4:14].reshape(5, 2) / s, float(f[2]) / s) for f in faces]
 
-    def __call__(self, rgb, enlarged=1.0, progress=None):
-        """Restore the faces of rgb; 'enlarged' converts min_face from original pixels to rgb's pixels."""
+    @staticmethod
+    def match(targets, found):
+        """Pair each face sent with references with the face found at its place (eyes within a third of the
+        distance between them); a face not found is restored at the points sent."""
+        pairs, free = [], list(found)
+        for t in targets:
+            p = t["points"]
+            eyes, span = (p[0] + p[1]) / 2, max(1.0, float(((p[0] - p[1]) ** 2).sum() ** 0.5))
+            best, dist = None, span / 3
+            for f in free:
+                d = float((((f[0][0] + f[0][1]) / 2 - eyes) ** 2).sum() ** 0.5)
+                if d < dist:
+                    best, dist = f, d
+            if best is not None:
+                free.remove(best)
+            pairs.append((best[0] if best is not None else p, t))
+        return pairs, free
+
+    def __call__(self, rgb, enlarged=1.0, progress=None, targets=(), reference_model=None, source=None):
+        """Restore the faces of rgb; 'enlarged' converts min_face from original pixels to rgb's pixels. targets:
+        [{"points": (5, 2) array in rgb's pixels, "entries": [...]}] restored with reference_model, at any size (the
+        user chose them), from 'source' (the picture before enlarging) when given: the reference model was trained on
+        degraded faces, not on enlarged ones. Returns (picture, faces restored, of which with references)."""
         cv2, np = self.cv2, self.np
         h, w = rgb.shape[:2]
-        out, n = rgb.astype(np.float32), 0
+        out, n, n_refs = rgb.astype(np.float32), 0, 0
         found = self.detect(rgb)
-        big = [f for f in found if f[1] >= self.min_face * enlarged]   # smaller: the model would invent the face
-        log.info("faces: %d found, %d large enough to restore", len(found), len(big))
-        for i, (points, width) in enumerate(big):
+        pairs, others = self.match(targets, found)
+        big = [f for f in others if f[1] >= self.min_face * enlarged]   # smaller: the model would invent the face
+        log.info("faces: %d found, %d with references, %d others large enough to restore", len(found), len(pairs),
+                 len(big))
+        work = pairs + [(points, None) for points, _ in big]
+        for i, (points, target) in enumerate(work):
             if progress:
-                progress.set("faces", i, len(big))
-            M, _ = cv2.estimateAffinePartial2D(points.astype(np.float32), self.template, method=cv2.LMEDS)
+                progress.set("faces", i, len(work))
+            if target is not None and source is not None and enlarged != 1:
+                crop, M = align(cv2, np, source, np.asarray(points, np.float32) / enlarged)
+                if M is not None:
+                    M = np.hstack([M[:, :2] / enlarged, M[:, 2:]])   # from the enlarged picture to the crop
+            else:
+                crop, M = align(cv2, np, rgb, points)
             if M is None:
                 continue
-            crop = cv2.warpAffine(rgb, M, (512, 512), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT_101)
-            x = np.ascontiguousarray((crop.astype(np.float32) / 255).transpose(2, 0, 1)[None])
             try:
-                y = self.sess.run(None, {self.name: x}, progress.run_options() if progress else None)[0]
+                if target is not None:
+                    face = reference_model(np, crop, target["entries"], progress)
+                else:
+                    x = np.ascontiguousarray((crop.astype(np.float32) / 255).transpose(2, 0, 1)[None])
+                    y = self.sess.run(None, {self.name: x}, progress.run_options() if progress else None)[0]
+                    face = np.clip(y[0].transpose(1, 2, 0) * 255, 0, 255)
             except Exception:
                 if progress:
                     progress.check()
                 raise
-            face = np.clip(y[0].transpose(1, 2, 0) * 255, 0, 255)
+            n_refs += target is not None
             inv = cv2.invertAffineTransform(M)
             back = cv2.warpAffine(face, inv, (w, h), flags=cv2.INTER_LANCZOS4)
             mask = cv2.warpAffine(self.mask, inv, (w, h))
@@ -284,9 +400,9 @@ class FaceRestorer:
             mask = cv2.GaussianBlur(mask, (2 * e + 1, 2 * e + 1), 0)[..., None]
             out = out * (1 - mask) + back * mask
             n += 1
-        if progress and big:
-            progress.set("faces", len(big), len(big))
-        return np.clip(out + 0.5, 0, 255).astype(np.uint8), n
+        if progress and work:
+            progress.set("faces", len(work), len(work))
+        return np.clip(out + 0.5, 0, 255).astype(np.uint8), n, n_refs
 
 
 class Restorer:
@@ -296,6 +412,15 @@ class Restorer:
         self.models, self.backend = models, backend
         self._sessions = {}
         self._lock = threading.Lock()
+        self._analyzer = None
+
+    def analyzer(self):
+        """The face analyzer (ADR 0015), created on first use."""
+        with self._lock:
+            if self._analyzer is None:
+                from .faces import FaceAnalyzer
+                self._analyzer = FaceAnalyzer(self.models.path(DETECTOR), self.models.path(RECOGNIZER))
+            return self._analyzer
 
     def _session(self, model_id):
         with self._lock:
@@ -305,8 +430,36 @@ class Restorer:
                                                                     MODELS[model_id].accelerate)
             return s
 
-    def __call__(self, im, opts: Options, progress=None):
-        """PIL image in, (PIL image, number of faces restored) out. 'progress' (Progress) follows and stops it."""
+    def reference_targets(self, refs: References, scale, progress):
+        """The faces to restore with references, their points in the enlarged picture and the dictionary entries
+        of their references (each reference read once)."""
+        import cv2
+        import numpy as np
+
+        if not refs or not refs.faces:
+            raise OptionsError("no face was sent with references")
+        progress.set("loading reference model")
+        model = ReferenceModel(self._session(REF_DICT), self._session(REF_MODEL))
+        keys = list(dict.fromkeys(k for f in refs.faces for k in f["refs"]))
+        entries = {}
+        for i, k in enumerate(keys):
+            progress.set("reading references", i, len(keys))
+            pic = refs.pictures[k]
+            rgb = np.asarray(decode(pic["data"]).convert("RGB"))
+            crop, _ = align(cv2, np, rgb, pic["points"])
+            if crop is not None:
+                entries[k] = model.entries(np, crop, progress)
+        progress.set("reading references", len(keys), len(keys))
+        targets = []
+        for f in refs.faces:
+            got = [entries[k] for k in f["refs"] if k in entries]
+            if got:
+                targets.append({"points": np.asarray(f["points"], np.float32).reshape(5, 2) * scale, "entries": got})
+        return targets, model
+
+    def __call__(self, im, opts: Options, progress=None, references: References = None):
+        """PIL image in, (PIL image, {"faces": restored, "faces_with_references": of which with references}) out.
+        'progress' (Progress) follows and stops it."""
         import numpy as np
         from PIL import Image
 
@@ -315,7 +468,7 @@ class Restorer:
         im = im.convert("RGB")
         w, h = im.size
         check_size(w, h, opts)
-        rgb = np.asarray(im)
+        rgb = source = np.asarray(im)
         if opts.model:
             progress.set("loading model")
             sess = self._session(opts.model)
@@ -323,14 +476,17 @@ class Restorer:
             rgb = Upscaler(sess)(rgb, progress)
             if rgb.shape[1] != w * opts.scale:
                 rgb = np.asarray(Image.fromarray(rgb).resize((w * opts.scale, h * opts.scale), Image.LANCZOS))
-        n = 0
+        n = n_refs = 0
         if opts.faces:
+            targets, ref_model = (self.reference_targets(references, opts.scale, progress) if opts.references
+                                  else ((), None))
             progress.set("loading face model")
             fr = FaceRestorer(self._session(FACE_MODEL), self.models.path(DETECTOR))
             progress.set("finding faces")
-            rgb, n = fr(rgb, enlarged=opts.scale, progress=progress)
+            rgb, n, n_refs = fr(rgb, enlarged=opts.scale, progress=progress, targets=targets,
+                                reference_model=ref_model, source=source)
         progress.set("saving")
-        return Image.fromarray(rgb), n
+        return Image.fromarray(rgb), {"faces": n, "faces_with_references": n_refs}
 
 
 def encode_png(im):
@@ -348,8 +504,9 @@ def decode(data):
 
 
 def describe_options(opts):
-    return "%s%s%s" % (opts.model or "faces only", " x%d" % opts.scale if opts.model else "",
-                       " + faces" if opts.faces and opts.model else "")
+    return "%s%s%s%s" % (opts.model or "faces only", " x%d" % opts.scale if opts.model else "",
+                         " + faces" if opts.faces and opts.model else "",
+                         " with references" if opts.references else "")
 
 
 class LocalRunner:
@@ -377,7 +534,16 @@ class LocalRunner:
         p.cancel()
         return True
 
-    def run(self, png, opts: Options):
+    def faces(self, data):
+        """The faces of a picture (restore/faces.py). Not queued behind a restoration: it takes a fraction of a
+        second and only needs the CPU."""
+        t = time.perf_counter()
+        out = self.restorer.analyzer()(data)
+        log.debug("faces: %d in a %dx%d picture, %.2f s", len(out["faces"]), out["width"], out["height"],
+                  time.perf_counter() - t)
+        return out
+
+    def run(self, png, opts: Options, references: References = None):
         with self._busy:
             t = time.perf_counter()
             im = decode(png)
@@ -385,7 +551,7 @@ class LocalRunner:
             self.current = progress = Progress(label)
             log.info("restore %s: started", label)
             try:
-                out, n = self.restorer(im, opts, progress)
+                out, counts = self.restorer(im, opts, progress, references)
                 buf = io.BytesIO()
                 out.save(buf, "JPEG", quality=JPEG_QUALITY)
             except Cancelled:
@@ -396,7 +562,7 @@ class LocalRunner:
                 raise
             finally:
                 self.current = None
-            info = {"seconds": round(time.perf_counter() - t, 2), "faces": n, "width": out.width,
+            info = {"seconds": round(time.perf_counter() - t, 2), **counts, "width": out.width,
                     "height": out.height, "options": asdict(opts)}
             log.info("restore %s: done in %.1f s, %dx%d", label, info["seconds"], out.width, out.height)
             return buf.getvalue(), info
@@ -413,7 +579,7 @@ class WorkerClient:
         self.url, self.token, self.timeout = url.rstrip("/"), token, timeout
         self.where = "worker at %s" % self.url
 
-    def _request(self, path, data=None, params=None, timeout=None):
+    def _request(self, path, data=None, params=None, timeout=None, content_type=None):
         import urllib.error
         import urllib.parse
         import urllib.request
@@ -422,7 +588,8 @@ class WorkerClient:
         req = urllib.request.Request(self.url + path + q, data=data, method="POST" if data is not None else "GET")
         req.add_header("Authorization", "Bearer " + self.token)
         if data:
-            req.add_header("Content-Type", "image/png")
+            req.add_header("Content-Type", content_type or ("application/octet-stream" if path == "/faces"
+                                                            else "image/png"))
         try:
             with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
                 return r.read(), r.headers
@@ -465,9 +632,15 @@ class WorkerClient:
         body, _ = self._request("/cancel", data=b"", timeout=10)
         return bool(json.loads(body).get("stopping"))
 
-    def run(self, png, opts: Options):
+    def faces(self, data):
+        body, _ = self._request("/faces", data=data, timeout=120)
+        return json.loads(body)
+
+    def run(self, png, opts: Options, references: References = None):
         t = time.perf_counter()
-        log.info("sending %.1f MB to %s: %s", len(png) / 1e6, self.url, describe_options(opts))
-        body, headers = self._request("/restore", data=png, params=opts.to_params())
+        body = references.pack(png) if opts.references and references else png
+        log.info("sending %.1f MB to %s: %s", len(body) / 1e6, self.url, describe_options(opts))
+        body, headers = self._request("/restore", data=body, params=opts.to_params(),
+                                      content_type="application/zip" if body is not png else "image/png")
         log.info("worker answered in %.1f s", time.perf_counter() - t)
         return body, json.loads(headers.get("X-Memento-Info") or "{}")

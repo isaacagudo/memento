@@ -2,7 +2,17 @@
 // original. Results are new pictures kept by memento; the original is never changed.
 
 import { useEffect, useRef, useState } from "react";
-import { api, previewUrl, RestoreJob, RestoreModel, RestoreProgress, RestoreStatus, restoredUrl } from "./api";
+import {
+  api,
+  Face,
+  previewUrl,
+  RestoreJob,
+  RestoreModel,
+  RestoreProgress,
+  RestoreStatus,
+  restoredUrl,
+  runFaceUrl,
+} from "./api";
 
 // Asked once per page while restoration is available; asked again on each photo while it is not (worker down).
 let statusCache: Promise<RestoreStatus> | null = null;
@@ -39,7 +49,8 @@ export function jobLabel(j: RestoreJob, models: RestoreModel[]): string {
   const m = models.find((x) => x.id === j.model);
   const parts = [m ? m.label : j.model ? j.model : "Faces only"];
   if (j.model) parts[0] += ` x${j.scale}`;
-  if (j.faces && j.model) parts.push("faces");
+  if (j.faces && j.model) parts.push(j.references ? "faces with references" : "faces");
+  else if (j.references) parts[0] = "Faces with references";
   return parts.join(" + ");
 }
 
@@ -50,15 +61,17 @@ interface PanelProps {
   selected: RestoreJob | null;
   onSelect: (j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) => void;
   onCount: (done: number) => void; // finished runs, for the mark on the timeline
+  refFaces: number; // faces of this photo with references chosen (ADR 0016)
 }
 
-export function RestorePanel({ hash, width, height, selected, onSelect, onCount }: PanelProps) {
+export function RestorePanel({ hash, width, height, selected, onSelect, onCount, refFaces }: PanelProps) {
   const [status, setStatus] = useState<RestoreStatus | null>(null);
   const [jobs, setJobs] = useState<RestoreJob[]>([]);
   const [error, setError] = useState("");
   const [model, setModel] = useState("general-x4v3");
   const [scale, setScale] = useState(2);
   const [faces, setFaces] = useState(false);
+  const [useRefs, setUseRefs] = useState(true);
   const [busy, setBusy] = useState(false);
   const loaded = useRef(""); // the photo whose runs are in 'jobs'
 
@@ -107,6 +120,8 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount 
   const models = status?.models ?? [];
   const sr = models.filter((m) => m.kind === "sr" && m.available);
   const faceModel = models.find((m) => m.kind === "face");
+  const refModel = models.find((m) => m.kind === "face-refs");
+  const withRefs = faces && useRefs && refFaces > 0 && !!refModel?.available;
   const mp = width && height ? (width * height) / 1e6 : 0;
   const tooLarge = !!status && model !== "" && mp > status.max_megapixels;
   const maxScale = model === "" ? 1 : (models.find((m) => m.id === model)?.scale ?? 4);
@@ -124,7 +139,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount 
     setBusy(true);
     setError("");
     api
-      .restore(hash, model || null, scale, faces)
+      .restore(hash, model || null, scale, faces, withRefs)
       .then(
         () => undefined,
         (e) => setError(String(e)),
@@ -194,6 +209,21 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount 
                 Restore faces ({faceModel.note})
               </label>
             )}
+            {faceModel && faces && refFaces > 0 && (
+              <label className="check sub" title={refModel ? `${refModel.label}: ${refModel.licence}` : ""}>
+                <input
+                  type="checkbox"
+                  checked={withRefs}
+                  disabled={!refModel?.available}
+                  onChange={(e) => setUseRefs(e.target.checked)}
+                />
+                With the references you chose for {refFaces === 1 ? "1 face" : `${refFaces} faces`} (DMDNet; the
+                other faces, CodeFormer)
+                {!refModel?.available && (
+                  <span className="muted"> · needs the DMDNet model on the worker: memento models get dmdnet</span>
+                )}
+              </label>
+            )}
             <button className="run" onClick={run} disabled={busy || tooLarge || (sr.length === 0 && !faceModel?.available)}>
               Run
             </button>
@@ -225,7 +255,9 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount 
                 {j.status === "done" &&
                   `${j.width} × ${j.height}${j.seconds != null ? ` · ${j.seconds.toFixed(1)} s` : ""}${
                     j.faces ? ` · ${j.n_faces ?? 0} face${j.n_faces === 1 ? "" : "s"}` : ""
-                  }${j.runner ? ` · ${j.runner}` : ""}`}
+                  }${j.refs ? `, ${Object.keys(j.refs).length} with references` : ""}${
+                    j.runner ? ` · ${j.runner}` : ""
+                  }`}
                 {j.status === "failed" && j.error}
                 {j.status === "running" && progressLabel(j.progress)}
                 {j.status === "stopped" && "Stopped before the end"}
@@ -267,14 +299,24 @@ export interface Side {
   label: string;
 }
 
+interface CompareProps {
+  hash: string;
+  job: RestoreJob;
+  label: string;
+  others: Side[];
+  faces: Face[]; // the photo's important faces, compared one by one
+}
+
 // The left side (the original, or another result) over the chosen result, which sets the size of the box;
-// drag across to move the dividing line.
-export function Compare({ hash, job, label, others }: { hash: string; job: RestoreJob; label: string; others: Side[] }) {
+// drag across to move the dividing line. Below, the important faces side by side.
+export function Compare({ hash, job, label, others, faces }: CompareProps) {
   const [at, setAt] = useState(50);
   const [left, setLeft] = useState(0);
+  const [showFaces, setShowFaces] = useState(true);
   const other = others.find((o) => o.id === left);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => setLeft(0), [job.id]);
+  const skip = (t: EventTarget) => !!(t as HTMLElement).closest("select, input, .face-strip, .faces-toggle");
   const move = (clientX: number) => {
     const r = box.current?.getBoundingClientRect();
     if (r && r.width) setAt(Math.min(100, Math.max(0, ((clientX - r.left) / r.width) * 100)));
@@ -284,11 +326,11 @@ export function Compare({ hash, job, label, others }: { hash: string; job: Resto
       className="compare"
       ref={box}
       onPointerDown={(e) => {
-        if ((e.target as HTMLElement).closest("select, input")) return;
+        if (skip(e.target)) return;
         (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
         move(e.clientX);
       }}
-      onPointerMove={(e) => e.buttons && !(e.target as HTMLElement).closest("select, input") && move(e.clientX)}
+      onPointerMove={(e) => e.buttons && !skip(e.target) && move(e.clientX)}
     >
       <img src={restoredUrl(job)} alt="Restored" draggable={false} />
       <img
@@ -322,6 +364,27 @@ export function Compare({ hash, job, label, others }: { hash: string; job: Resto
         onChange={(e) => setAt(Number(e.target.value))}
         aria-label="Divide the two sides"
       />
+      {faces.length > 0 && (
+        <button className="faces-toggle" onClick={() => setShowFaces((v) => !v)}>
+          {showFaces ? "Hide faces" : `Faces (${faces.length})`}
+        </button>
+      )}
+      {showFaces && faces.length > 0 && (
+        <div className="face-strip" aria-label="Faces side by side">
+          {faces.map((f) => (
+            <figure key={f.id}>
+              <div className="pair">
+                <img src={other ? runFaceUrl(other, f.id) : runFaceUrl(null, f.id, job.rotation)} alt="Left side" />
+                <img src={runFaceUrl(job, f.id)} alt={label} />
+              </div>
+              <figcaption>
+                {f.refs.length ? `${f.refs.length} reference${f.refs.length === 1 ? "" : "s"}` : "no references"}
+                {job.refs?.[String(f.id)] ? " · used here" : ""}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

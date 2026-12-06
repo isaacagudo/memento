@@ -5,7 +5,8 @@
   memento serve                              # start the local server and open the browser
   memento duplicates                         # near-duplicate counts (numbers only), for tuning
   memento serve --worker http://192.168.64.1:8766   # restoration on a model worker (ADR 0013)
-  memento worker --models ~/memento-models --listen 192.168.64.1 --provider coreml
+  memento models get                         # choose and download the restoration models (~/memento-models)
+  memento worker --listen 192.168.64.1 --provider coreml   # serve them to memento on another machine
 """
 
 import argparse
@@ -22,6 +23,7 @@ DEFAULT_DB = "memento.db"
 DEFAULT_PORT = 8765
 DEFAULT_WORKER_PORT = 8766
 DEFAULT_TOKEN_FILE = "~/.config/memento/worker-token"
+DEFAULT_MODELS = "~/memento-models"
 RESTORE_EXTRA = "pip install 'memento-photos[restore]'"
 
 
@@ -276,6 +278,54 @@ def _restore_runner(args):
                   "or --models FOLDER (run the models here)")
 
 
+def _offer_models(folder):
+    """First use: no models yet. On a terminal, offer to download the recommended ones."""
+    if not sys.stdin.isatty():
+        return False
+    from .restore import download
+    print("No restoration models in %s yet." % os.path.expanduser(folder))
+    try:
+        ids = download.choose(folder)
+    except (ValueError, EOFError, KeyboardInterrupt) as err:
+        print(err or "")
+        return False
+    return bool(ids) and not download.get(ids, folder)
+
+
+def cmd_models(args):
+    """List the restoration models in a folder, or download them (ADR 0013)."""
+    from .restore import download
+    from .restore.models import MODELS
+    folder = args.dir
+    if args.action == "list":
+        st = download.describe(folder)
+        if any(v != "ok" for v in st.values()):
+            print("Download the missing ones with: memento models get --dir %s" % folder)
+        return
+    if args.ids:
+        unknown = [i for i in args.ids if i not in MODELS]
+        if unknown:
+            sys.exit("Unknown model: %s. Models: %s" % (", ".join(unknown), ", ".join(MODELS)))
+        ids = args.ids
+    elif args.all:
+        ids = list(MODELS)
+    elif args.yes or not sys.stdin.isatty():
+        ids = [m.id for m in MODELS.values() if m.recommended]
+    else:
+        try:
+            ids = download.choose(folder)
+        except ValueError as err:
+            sys.exit(str(err))
+    if not ids:
+        print("Nothing to download.")
+        return
+    print("Downloading %d model%s into %s" % (len(ids), "s" if len(ids) > 1 else "", os.path.expanduser(folder)))
+    failed = download.get(ids, folder)
+    if failed:
+        sys.exit("Not downloaded: %s" % ", ".join(failed))
+    print("Done. Start the worker with: memento worker --models %s" % folder)
+
+
 def cmd_worker(args):
     _logging(args)
     missing = _missing_restore_modules()
@@ -288,7 +338,10 @@ def cmd_worker(args):
     models = ModelDir(args.models)
     present = models.available()
     if not any(present.values()):
-        sys.exit("No model files in %s. See docs/features/restore.md for the files and their SHA-256." % models.folder)
+        if not _offer_models(args.models):
+            sys.exit("No model files in %s. Download them with: memento models get --dir %s"
+                     % (models.folder, args.models))
+        present = models.available()
     token, created = read_or_create_token(args.token_file)
     runner = engine.LocalRunner(engine.Restorer(models, engine.Backend(args.provider, args.threads)),
                                 where="worker on %s" % args.listen)
@@ -349,7 +402,9 @@ def main(argv=None):
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("worker", help="serve the restoration models to memento on another machine")
-    p.add_argument("--models", metavar="FOLDER", required=True, help="folder with the restoration models (ONNX)")
+    p.add_argument("--models", metavar="FOLDER", default=DEFAULT_MODELS,
+                   help="folder with the restoration models (default: %s; offered for download when empty)"
+                        % DEFAULT_MODELS)
     p.add_argument("--listen", default="127.0.0.1",
                    help="address to listen on: the private address the memento machine reaches (default: 127.0.0.1)")
     p.add_argument("--port", type=int, default=DEFAULT_WORKER_PORT)
@@ -357,6 +412,15 @@ def main(argv=None):
                    help="token file, created if missing (default: %s)" % DEFAULT_TOKEN_FILE)
     _add_restore_args(p, local=False)
     p.set_defaults(func=cmd_worker)
+    p = sub.add_parser("models", help="list or download the restoration models")
+    p.add_argument("action", nargs="?", choices=("list", "get"), default="list",
+                   help="list (default) or get: download the chosen models, checked by SHA-256")
+    p.add_argument("ids", nargs="*", metavar="MODEL", help="models to get (default: ask, or the recommended ones)")
+    p.add_argument("--dir", default=DEFAULT_MODELS, help="models folder (default: %s)" % DEFAULT_MODELS)
+    p.add_argument("--all", action="store_true", help="get every model")
+    p.add_argument("--yes", action="store_true", help="get the recommended models without asking")
+    p.set_defaults(func=cmd_models)
+
     p = sub.add_parser("duplicates", help="near-duplicate counts (numbers only, no paths), for tuning")
     p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
     p.add_argument("--radius", type=int, metavar="BITS",

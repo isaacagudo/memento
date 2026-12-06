@@ -21,6 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import __version__
 from .. import db as mdb
 from ..engines import catalog, duplicates, preview, rotations, tags
+from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
 from ..restore.engine import MAX_SR_MEGAPIXELS, Options, OptionsError
@@ -51,17 +52,20 @@ class Store:
         return c
 
 
-def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restorations=None):
-    """restorations: the queue of restoration runs (engines/restorations.py); None: restoration not set up."""
+def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restorations=None, faces=None):
+    """restorations: the queue of restoration runs (engines/restorations.py); None: restoration not set up.
+    faces: the face index (engines/faces.py); by default it uses the restorations' runner."""
     token = token or secrets.token_urlsafe(18)
     store = Store(db_path)
     restorations = restorations or Restorations(store.db_path)
+    faces = faces or FaceIndex(store.db_path, restorations.runner, restorations.unavailable)
 
     @asynccontextmanager
     async def lifespan(app):
         restorations.resume()
         yield
         restorations.stop(timeout=2)
+        faces.stop(timeout=2)
         tags.close()
 
     app = FastAPI(title="memento", version=__version__, docs_url="/docs", redoc_url=None, lifespan=lifespan)
@@ -297,6 +301,8 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         present = out.get("models") if isinstance(out.get("models"), dict) else {}
         if not present.get(restore_models.DETECTOR):
             present = dict(present, **{restore_models.FACE_MODEL: False})   # faces need the detector too
+        if not (present.get(restore_models.REF_DICT) and present.get(restore_models.FACE_MODEL)):
+            present = dict(present, **{restore_models.REF_MODEL: False})     # and references their reader too
         out["models"] = [dict(m, available=bool(present.get(m["id"]))) for m in restore_models.describe()]
         out["max_megapixels"] = MAX_SR_MEGAPIXELS
         out["seconds_per_megapixel"] = restorations.speeds(store.con())
@@ -309,11 +315,13 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         return {"items": restorations.list(store.con(), h)}
 
     @app.post("/api/assets/{h}/restorations", status_code=201)
-    def restoration_new(h: str, model: Optional[str] = Body(None), scale: int = Body(2), faces: bool = Body(False)):
-        """Queue a restoration run: a super-resolution model, the final scale (1, 2, 4) and/or face restoration."""
+    def restoration_new(h: str, model: Optional[str] = Body(None), scale: int = Body(2), faces: bool = Body(False),
+                        references: bool = Body(False)):
+        """Queue a restoration run: a super-resolution model, the final scale (1, 2, 4) and/or face restoration;
+        references: faces with references chosen are restored with them (ADR 0016)."""
         check_hash(h)
         try:
-            return restorations.submit(store.con(), h, Options(model or None, scale, faces))
+            return restorations.submit(store.con(), h, Options(model or None, scale, faces, references))
         except OptionsError as err:
             raise HTTPException(400, str(err))
         except LookupError as err:
@@ -355,7 +363,79 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
                 raise HTTPException(409, "the run is in progress")
         except LookupError as err:
             raise HTTPException(404, str(err))
+        faces.forget_job(store.con(), job_id)
         return {"deleted": job_id}
+
+    # ------------------------------------------------------------ faces and their references (ADR 0015)
+
+    def face_call(fn, *args):
+        try:
+            return fn(store.con(), *args)
+        except LookupError as err:
+            raise HTTPException(404, str(err))
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        except Exception as err:  # noqa: BLE001  runner, worker or model: shown in the viewer
+            raise HTTPException(503, "%s" % err or type(err).__name__)
+
+    @app.get("/api/faces/status")
+    def faces_status():
+        """Whether faces can be found (the restoration runner is set up), and the background analysis."""
+        return faces.status()
+
+    @app.get("/api/assets/{h}/faces")
+    def photo_faces(h: str):
+        """The faces found in a photo (boxes as the user shows it now), the important ones and their references."""
+        check_hash(h)
+        return dict(face_call(faces.photo_faces, h), status=faces.status())
+
+    @app.post("/api/assets/{h}/faces/scan")
+    def photo_faces_scan(h: str, force: bool = False):
+        """Find the faces of a photo now (a fraction of a second; again if the rotation changed, or with force)."""
+        check_hash(h)
+        face_call(faces.scan_photo, h, force)
+        return dict(face_call(faces.photo_faces, h), status=faces.status())
+
+    @app.put("/api/faces/{face_id}")
+    def face_mark(face_id: int, important: bool = Body(..., embed=True)):
+        """Mark a face as important (one whose restoration matters), or not."""
+        return {"important": face_call(faces.mark, face_id, important)}
+
+    @app.put("/api/faces/{face_id}/refs")
+    def face_refs(face_id: int, refs: list[int] = Body(..., embed=True)):
+        """The references chosen for a face, in order (replaces the previous choice; up to 8)."""
+        return {"refs": face_call(faces.set_refs, face_id, refs)}
+
+    @app.get("/api/faces/{face_id}/suggestions")
+    def face_suggestions(face_id: int, days: int = Query(30, ge=0, le=36500), weak: bool = False):
+        """Faces that may be the same person in photos within +-days (or the same folder, for a photo without a
+        date), best references first, and the references already chosen."""
+        return face_call(faces.suggestions, face_id, days, weak)
+
+    @app.post("/api/faces/{face_id}/scan-nearby")
+    def face_scan_nearby(face_id: int, days: int = Query(30, ge=0, le=36500)):
+        """Find, in the background, the faces of the photos around this face's photo (nearest first)."""
+        return {"queued": face_call(faces.queue_window, face_id, days), "status": faces.status()}
+
+    @app.get("/api/faces/{face_id}/crop")
+    def face_crop(face_id: int, r: Optional[int] = None, v: Optional[str] = None):
+        """A face with some margin (WebP), upright as its photo is shown. r and v key the browser cache."""
+        if r is not None and r not in (0, 1, 2, 3):
+            raise HTTPException(400, "r is a number of quarter turns, 0-3")
+        data = face_call(faces.crop, face_id, r)
+        return Response(data, media_type="image/webp",
+                        headers={"Cache-Control": "private, max-age=86400" if v and r is not None
+                                 else "private, no-cache"})
+
+    @app.get("/api/restorations/{job_id}/faces/{face_id}")
+    def restoration_face(job_id: int, face_id: int, r: Optional[int] = None, v: Optional[str] = None):
+        """A face of the photo in one of its restored pictures (WebP), or in the full-size original when job_id is
+        0 (turned r quarter turns, default the user's rotation): the comparison face by face."""
+        if r is not None and r not in (0, 1, 2, 3):
+            raise HTTPException(400, "r is a number of quarter turns, 0-3")
+        data = face_call(faces.run_crop, job_id, face_id, r)
+        return Response(data, media_type="image/webp",
+                        headers={"Cache-Control": "private, max-age=86400" if v else "private, no-cache"})
 
     if (STATIC / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(STATIC), html=True), name="static")
