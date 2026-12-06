@@ -226,14 +226,18 @@ def _tiny_clip(folder):
          helper.make_node("MatMul", ["m", "w"], ["embedding"])], "visual",
         [helper.make_tensor_value_info("image", TensorProto.FLOAT, ["N", 3, 224, 224])],
         [helper.make_tensor_value_info("embedding", TensorProto.FLOAT, ["N", DIM])], [w])
-    onnx.save(helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)]), str(root / "visual/model.onnx"))
+    m = helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)])
+    m.ir_version = 8                                   # readable by the older ONNX Runtime of Python 3.10
+    onnx.save(m, str(root / "visual/model.onnx"))
     wt = numpy_helper.from_array(rng.standard_normal((77, DIM)).astype(np.float32), "w")
     g = helper.make_graph(
         [helper.make_node("Cast", ["text"], ["f"], to=TensorProto.FLOAT),
          helper.make_node("MatMul", ["f", "w"], ["embedding"])], "textual",
         [helper.make_tensor_value_info("text", TensorProto.INT32, ["N", 77])],
         [helper.make_tensor_value_info("embedding", TensorProto.FLOAT, ["N", DIM])], [wt])
-    onnx.save(helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)]), str(root / "textual/model.onnx"))
+    m = helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)])
+    m.ir_version = 8
+    onnx.save(m, str(root / "textual/model.onnx"))
     words = sorted({w for p in labels.prompts() for w in p.replace(",", " ").split()})
     vocab = {"<|endoftext|>": 0, "[UNK]": 1, **{w: i + 2 for i, w in enumerate(words)}}
     tok = Tokenizer(WordLevel(vocab, unk_token="[UNK]"))
