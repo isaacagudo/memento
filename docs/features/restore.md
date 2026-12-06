@@ -80,7 +80,7 @@ start when it is back; memento asks again every 10 s. A run cut short because th
   start, owner-only), and keeps nothing.
 - **In memento's process**: `memento serve --models FOLDER [--provider cpu|coreml|cuda]`.
 
-Either needs `pip install 'memento-photos[restore]'` (ONNX Runtime, NumPy, OpenCV) on the machine that runs the
+Either needs `pip install 'memento-photos[restore]'` (ONNX Runtime, OpenCV) on the machine that runs the
 models. Both print each run on the terminal: the model loaded and the providers it really got (CoreML or CPU), how
 long loading took, the progress every 10 % with the time left, the faces found and the total; `--log-level debug`
 prints every tile. Ctrl+C on the worker stops the run in progress and quits; a second Ctrl+C quits at once.

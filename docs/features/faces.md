@@ -21,7 +21,8 @@ Decision: [ADR 0015](../adr/0015-faces-and-references-for-restoration.md).
 - **Any face of any photo as a reference.** While the picker is open, moving to another photo (arrows, ↗, or the
   timeline: a bar at the bottom keeps the choice going) shows "+ Add" under each of its faces.
 
-The faces, marks and references are stored in memento.db; photos and restored pictures are only read.
+The faces, marks and references are stored in memento.db; photos and restored pictures are only read. Comparing
+faces runs in memento itself (NumPy, a base dependency), so `memento serve` needs no model extras for it.
 
 ## How it works
 

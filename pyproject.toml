@@ -15,14 +15,15 @@ dependencies = [
     "fastapi>=0.110",
     "uvicorn>=0.27",
     "pillow>=10",
+    "numpy",
 ]
 keywords = ["photos", "timeline", "catalog", "backup", "exif", "deduplication"]
 
 [project.optional-dependencies]
 heif = ["pillow-heif"]
 exiftool = ["pyexiftool>=0.5"]
-restore = ["numpy", "onnxruntime>=1.17", "opencv-python-headless>=4.8"]
-all = ["pillow-heif", "pyexiftool>=0.5", "numpy", "onnxruntime>=1.17", "opencv-python-headless>=4.8"]
+restore = ["onnxruntime>=1.17", "opencv-python-headless>=4.8"]
+all = ["pillow-heif", "pyexiftool>=0.5", "onnxruntime>=1.17", "opencv-python-headless>=4.8"]
 dev = ["pytest", "httpx"]
 
 [project.urls]
