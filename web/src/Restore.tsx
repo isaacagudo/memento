@@ -293,6 +293,9 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
   );
 }
 
+// What the run compared did with a face: the references it used then, not those chosen now.
+const usedRefs = (n: number) => (n ? `with ${n} reference${n === 1 ? "" : "s"}` : "without references");
+
 export interface Side {
   id: number; // 0: the original
   created: number;
@@ -377,10 +380,7 @@ export function Compare({ hash, job, label, others, faces }: CompareProps) {
                 <img src={other ? runFaceUrl(other, f.id) : runFaceUrl(null, f.id, job.rotation)} alt="Left side" />
                 <img src={runFaceUrl(job, f.id)} alt={label} />
               </div>
-              <figcaption>
-                {f.refs.length ? `${f.refs.length} reference${f.refs.length === 1 ? "" : "s"}` : "no references"}
-                {job.refs?.[String(f.id)] ? " · used here" : ""}
-              </figcaption>
+              <figcaption>{usedRefs(job.refs?.[String(f.id)]?.length ?? 0)}</figcaption>
             </figure>
           ))}
         </div>
