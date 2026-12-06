@@ -1,7 +1,8 @@
 # Faces and references for restoration
 
-Status: phase 1 (M7): faces found and references chosen. Restoring a face with its references comes next.
-Decision: [ADR 0015](../adr/0015-faces-and-references-for-restoration.md).
+Status: M7: faces found, references chosen, and faces restored with them.
+Decisions: [ADR 0015](../adr/0015-faces-and-references-for-restoration.md) (faces and references),
+[ADR 0016](../adr/0016-faces-restored-with-their-references.md) (restoring with them).
 
 ## What the user gets
 
@@ -20,6 +21,10 @@ Decision: [ADR 0015](../adr/0015-faces-and-references-for-restoration.md).
   - A click on a suggestion chooses it; ↗ opens its photo.
 - **Any face of any photo as a reference.** While the picker is open, moving to another photo (arrows, ↗, or the
   timeline: a bar at the bottom keeps the choice going) shows "+ Add" under each of its faces.
+- **Restoring with them.** In the Restore panel, "Restore faces" offers "with the references you chose for n faces":
+  those faces are restored by DMDNet copying from their references, the others by CodeFormer. The run keeps the
+  references chosen at that moment. Running the photo with and without the option and opening **Compare** shows
+  each important face side by side (the original at full size, or another run, on the left), under the pictures.
 
 The faces, marks and references are stored in memento.db; photos and restored pictures are only read. Comparing
 faces runs in memento itself (NumPy, a base dependency), so `memento serve` needs no model extras for it.
@@ -44,11 +49,21 @@ faces runs in memento itself (NumPy, a base dependency), so `memento serve` need
    `0.25 quality + 0.1 pose + 0.1 nearness + 0.1 similarity − 0.08 if restored`, where quality is
    `0.5 size + 0.3 sharpness + 0.2 frontal` (size: 24 → 128 px; sharpness: log of the Laplacian variance).
 
+5. A run with references ([ADR 0016](../adr/0016-faces-restored-with-their-references.md)): memento cuts each
+   reference out of its full-size picture (2.5 face widths, the face reduced to 400 px if larger) and sends the
+   pictures, their five points and those of the photo's faces with the photo, in one zip. The worker aligns each
+   reference to the 512 px template and turns it into DMDNet's dictionary entries; each face is aligned on the
+   picture before enlarging (DMDNet was trained on degraded faces), restored from the entries of its references, and
+   pasted into the enlarged picture inside the same soft oval as CodeFormer's. Faces with references are restored
+   at any size; other faces keep CodeFormer and its 24 px minimum.
+
 **API:** `GET /api/assets/<hash>/faces`, `POST /api/assets/<hash>/faces/scan[?force=true]`,
 `PUT /api/faces/<id>` (`{"important": bool}`), `PUT /api/faces/<id>/refs` (`{"refs": [ids]}`),
 `GET /api/faces/<id>/suggestions?days=30&weak=false`, `POST /api/faces/<id>/scan-nearby?days=30`,
-`GET /api/faces/<id>/crop` (WebP, upright), `GET /api/faces/status`. The worker: `POST /faces` with the picture as
-the body.
+`GET /api/faces/<id>/crop` (WebP, upright), `GET /api/faces/status`; `references: true` in
+`POST /api/assets/<hash>/restorations`, and `GET /api/restorations/<run>/faces/<face>` (the face in a run's
+picture, or with run 0 in the full-size original, `?r=` quarter turns): WebP, 256 px. The worker: `POST /faces` with
+the picture as the body; `POST /restore?...&references=1` with the zip.
 
 ## What to expect
 
@@ -58,10 +73,11 @@ the body.
   against its sharp versions, and 0.1 against another person. Suggestions then rank people correctly but with a
   small margin; relatives can come first. The user confirms.
 - A sideways face is found but not recognized: turn the photo first.
+- Restoring with 4 references, on public research faces reduced to 64 px in a small photo and enlarged x4: identity
+  0.84 against the original, 0.78 with CodeFormer; better on 8 of 9 faces. About 1 s per face and 0.2 s per
+  reference on 4 cloud CPU cores. A reference of the wrong person pulls the face towards that person.
 
 ## Not in this feature (yet)
 
-- Restoring a face with its references (next: a reference-based model on the worker, compared face by face with
-  CodeFormer).
 - People: naming and grouping faces across the whole collection.
 - A pass over the whole collection; faces in videos.

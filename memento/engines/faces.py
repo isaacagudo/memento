@@ -118,6 +118,98 @@ def _face(r):
     return d
 
 
+# ---- references sent with a restoration run (ADR 0016) ----
+
+REF_FACE_PX = 400     # a reference larger than this (face width) is reduced before it is sent: the model sees 512 px
+RUN_CROP_PX = 256     # face crops of restored pictures, for the comparison
+
+
+def reference_plan(con, h):
+    """{face id: [reference face ids]} for the faces of photo h that have references, in the user's order."""
+    plan = {}
+    for face, ref in con.execute("SELECT r.face, r.ref FROM main.face_refs r JOIN main.faces f ON f.id = r.face "
+                                 "WHERE f.hash = ? AND f.job = 0 ORDER BY r.face, r.added_at", (h,)):
+        plan.setdefault(face, []).append(ref)
+    return plan
+
+
+def _face_picture(con, db_path, f, cache):
+    """The full picture a face was found in: the original (upright, before the user's rotation) or the restored
+    file. Read once per run (cache)."""
+    from PIL import Image
+
+    key = (f["hash"], f["job"])
+    if key not in cache:
+        if f["job"]:
+            rel = con.execute("SELECT file FROM main.res_jobs WHERE id = ?", (f["job"],)).fetchone()
+            if not rel or not rel[0]:
+                raise LookupError("its restored picture was deleted")
+            im = Image.open(os.path.join(mdb.restored_dir(db_path), rel[0]))
+        else:
+            row = con.execute("SELECT kind, orientation FROM inv.media WHERE hash = ?", (f["hash"],)).fetchone()
+            data = preview.read_copy(con, f["hash"]) if row else None
+            if data is None:
+                raise OSError("no copy of its photo is reachable now")
+            im = preview.open_image(data, row[0], row[1])
+        cache[key] = im.convert("RGB")
+    return cache[key]
+
+
+def reference_picture(con, db_path, f, cache=None):
+    """A reference as sent to the worker: the full-size picture around the face (JPEG) and the face's five points
+    in it, in pixels."""
+    from PIL import Image
+
+    im = _face_picture(con, db_path, f, {} if cache is None else cache)
+    W, H = im.size
+    fw = max(f["w"] * W, f["h"] * H)
+    k = min(1.0, REF_FACE_PX / max(fw, 1.0))
+    side = 2.5 * fw
+    cx, cy = (f["x"] + f["w"] / 2) * W, (f["y"] + f["h"] / 2) * H
+    x0, y0 = int(round(cx - side / 2)), int(round(cy - side / 2))
+    crop = im.crop((x0, y0, x0 + int(round(side)), y0 + int(round(side))))
+    if k < 1:
+        crop = crop.resize((max(1, int(crop.width * k)), max(1, int(crop.height * k))), Image.LANCZOS)
+    p = f["points"]
+    points = [[round((p[i] * W - x0) * k, 2), round((p[i + 1] * H - y0) * k, 2)] for i in range(0, 10, 2)]
+    buf = io.BytesIO()
+    crop.save(buf, "JPEG", quality=95)
+    return buf.getvalue(), points
+
+
+def build_references(con, db_path, h, plan, turns, width, height):
+    """The References for a run on photo h turned 'turns' and sent at width x height, from its plan
+    ({face id: [ref ids]}). A reference that cannot be read is left out (logged); so is a face left without any."""
+    from ..restore.engine import References
+
+    refs, cache = References(), {}
+    for face_id, ref_ids in plan.items():
+        r = con.execute("SELECT %s FROM main.faces WHERE id = ? AND hash = ? AND job = 0" % FACE_COLS,
+                        (face_id, h)).fetchone()
+        if r is None:
+            log.info("restoration: face %s is no longer in this photo", face_id)
+            continue
+        pts = turn_points(_face(r)["points"], turns)
+        keys = []
+        for ref_id in ref_ids:
+            key = str(ref_id)
+            if key not in refs.pictures:
+                try:
+                    rr = con.execute("SELECT %s FROM main.faces WHERE id = ?" % FACE_COLS, (ref_id,)).fetchone()
+                    if rr is None:
+                        raise LookupError("it was deleted")
+                    data, points = reference_picture(con, db_path, _face(rr), cache)
+                except (LookupError, OSError, ValueError) as err:
+                    log.warning("restoration: reference face %s left out: %s", ref_id, err)
+                    continue
+                refs.pictures[key] = {"data": data, "points": points}
+            keys.append(key)
+        if keys:
+            refs.faces.append({"points": [[round(pts[i] * width, 2), round(pts[i + 1] * height, 2)]
+                                          for i in range(0, 10, 2)], "refs": keys})
+    return refs
+
+
 class FaceIndex:
     """Finds faces through the runner, stores them, and suggests references. Photos around a face are analysed by
     one background thread, nearest first."""
@@ -131,6 +223,7 @@ class FaceIndex:
         self._thread = None
         self._stop = False
         self.done, self.failed, self.current, self.waiting = 0, 0, None, None
+        self._originals = {}     # hash -> the full-size original whose faces are being compared
 
     # ---- status ----
 
@@ -475,6 +568,42 @@ class FaceIndex:
         out = rotations.apply(out, turns)
         buf = io.BytesIO()
         out.save(buf, "WEBP", quality=85)
+        return buf.getvalue()
+
+    def run_crop(self, con, job_id, face_id, turns=None, size=RUN_CROP_PX):
+        """WebP of a face of a photo in one of its restored pictures (at the place the face has in the photo, as
+        the run turned it), or in the full-size original when job_id is 0 (turned 'turns', default the user's
+        rotation): for comparing results face by face."""
+        from PIL import Image
+
+        f = self.face(con, face_id)
+        if f["job"]:
+            raise ValueError("not a face of an original photo")
+        after = 0
+        if job_id:
+            job = con.execute("SELECT hash, file, rotation FROM main.res_jobs WHERE id = ?", (job_id,)).fetchone()
+            if job is None or job[0] != f["hash"] or not job[1]:
+                raise LookupError("no restored picture of this face's photo")
+            im = Image.open(os.path.join(mdb.restored_dir(self.db_path), job[1]))
+            turns = job[2] or 0
+        else:
+            with self._lock:
+                cached = self._originals.get(f["hash"])
+            if cached is None:
+                cached = _face_picture(con, self.db_path, f, {})
+                with self._lock:
+                    self._originals = {f["hash"]: cached}   # the photo being compared, kept while its faces load
+            im = cached
+            after = rotations.get(con, f["hash"]) if turns is None else turns
+            turns = 0
+        x, y, w, h = turn_box(f["x"], f["y"], f["w"], f["h"], turns)
+        W, H = im.size
+        side = 1.7 * max(w * W, h * H)
+        cx, cy = (x + w / 2) * W, (y + h / 2) * H
+        box = tuple(int(round(v)) for v in (cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2))
+        out = rotations.apply(im.convert("RGB").crop(box).resize((size, size), Image.BICUBIC), after)
+        buf = io.BytesIO()
+        out.save(buf, "WEBP", quality=90)
         return buf.getvalue()
 
     # ---- background analysis of the photos around a face ----

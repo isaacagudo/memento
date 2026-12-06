@@ -104,9 +104,9 @@ def fetch(model_id, folder, out=sys.stdout, opener=urllib.request.urlopen):
 
 
 def get(ids, folder, out=sys.stdout, opener=urllib.request.urlopen):
-    """Download several models; returns the ids that failed (each with its reason printed)."""
+    """Download several models and the files they need; returns the ids that failed (each with its reason)."""
     failed = []
-    for i in ids:
+    for i in list(dict.fromkeys(j for i in ids for j in (i, *MODELS[i].needs))):   # with the files each needs
         try:
             fetch(i, folder, out, opener)
         except Exception as err:  # noqa: BLE001  network or checksum: go on with the others

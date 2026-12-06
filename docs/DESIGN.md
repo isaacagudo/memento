@@ -114,7 +114,9 @@ photo's runs) and
 finished one), `/api/restorations/<id>/stop` (`POST`), and the `restored` queue. Rotation adds `PUT /api/assets/<hash>/rotation` (`{"turns": 0-3}`) and
 `?r=` on `/thumb` and `/preview` ([ADR 0014](adr/0014-rotation-stored-as-a-decision.md)). Faces add
 `/api/assets/<hash>/faces` (`GET`, and `/scan` `POST`) and `/api/faces/<id>` (`PUT` important), `/refs` (`PUT`),
-`/suggestions` (`GET`), `/scan-nearby` (`POST`) and `/crop` (`GET`) ([ADR 0015](adr/0015-faces-and-references-for-restoration.md)).
+`/suggestions` (`GET`), `/scan-nearby` (`POST`) and `/crop` (`GET`) ([ADR 0015](adr/0015-faces-and-references-for-restoration.md));
+restoring with them adds `references` to a run and `/api/restorations/<id>/faces/<face>` (`GET`)
+([ADR 0016](adr/0016-faces-restored-with-their-references.md)).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
 near duplicates, previews, raw tags, restoration runs and faces, `restore/` with the restoration models, engine,
@@ -174,7 +176,9 @@ before any fix is possible.
 8. **M7 — Photo restoration** (optional extra, independent of M2–M6): from the viewer, enlarge a photo with a choice
    of models and restore its faces, on the model worker or locally; results are compared side by side and kept as
    new copies ([features/restore.md](features/restore.md),
-   [ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)).
+   [ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)). The important faces can be restored with
+   references of the same person chosen from nearby photos ([features/faces.md](features/faces.md), ADRs
+   [0015](adr/0015-faces-and-references-for-restoration.md) and [0016](adr/0016-faces-restored-with-their-references.md)).
 
 ## Open questions
 

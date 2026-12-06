@@ -107,7 +107,13 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, picki
         {m?.kind === "video" ? (
           <video key={hash} src={originalUrl(hash)} poster={thumbUrl(hash)} controls autoPlay={false} />
         ) : cmp && cmp.job.hash === hash ? (
-          <Compare hash={hash} job={cmp.job} label={cmp.label} others={cmp.others} />
+          <Compare
+            hash={hash}
+            job={cmp.job}
+            label={cmp.label}
+            others={cmp.others}
+            faces={(faces.data?.faces ?? []).filter((f) => f.important || f.refs.length > 0)}
+          />
         ) : (
           <div className="photo">
             <img key={hash} src={previewUrl(hash, m?.hash === hash ? a?.rotation : undefined)} alt="" />
@@ -162,6 +168,7 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, picki
               )
             }
             onCount={count}
+            refFaces={(faces.data?.faces ?? []).filter((f) => f.refs.length > 0).length}
             selected={cmp?.job ?? null}
             onSelect={(j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) =>
               setCmp(
@@ -189,13 +196,14 @@ interface DetailsProps {
   onCompare: (hash: string) => void;
   onRotate: (turns: number) => void;
   onCount: (done: number) => void;
+  refFaces: number;
   selected: RestoreJob | null;
   onSelect: (j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) => void;
 }
 
 const TURNED = ["", "turned right", "upside down", "turned left"];
 
-function Details({ a, facesPanel, onCompare, onRotate, onCount, selected, onSelect }: DetailsProps) {
+function Details({ a, facesPanel, onCompare, onRotate, onCount, refFaces, selected, onSelect }: DetailsProps) {
   const m = a.media;
   const flags: string[] = [];
   if (m.nonpersonal) flags.push(`Not personal (${String(m.nonpersonal_why ?? "").replace(/,/g, ", ")})`);
@@ -291,6 +299,7 @@ function Details({ a, facesPanel, onCompare, onRotate, onCount, selected, onSele
           selected={selected}
           onSelect={onSelect}
           onCount={onCount}
+          refFaces={refFaces}
         />
       )}
       <h3>{a.instances.length === 1 ? "1 copy" : `${a.instances.length} copies`}</h3>

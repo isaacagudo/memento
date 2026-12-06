@@ -154,7 +154,7 @@ export interface RawTags {
 
 export interface RestoreModel {
   id: string;
-  kind: "sr" | "face";
+  kind: "sr" | "face" | "face-refs";
   label: string;
   licence: string;
   scale: number;
@@ -188,6 +188,8 @@ export interface RestoreJob {
   height: number | null;
   runner: string | null;
   rotation: number; // quarter turns the original was given before the run (ADR 0014)
+  refs: Record<string, number[]> | null; // faces restored with references: face id -> reference face ids (ADR 0016)
+  references: boolean;
   progress?: RestoreProgress | null; // while running
   note?: string; // queued: why it has not started
 }
@@ -360,11 +362,11 @@ export const api = {
   restoreStatus: () => get<RestoreStatus>("/api/restore"),
   restoreOverview: () => get<RestoreOverview>("/api/restorations"),
   restorations: (h: string) => get<{ items: RestoreJob[] }>(`/api/assets/${h}/restorations`).then((r) => r.items),
-  restore: (h: string, model: string | null, scale: number, faces: boolean) =>
+  restore: (h: string, model: string | null, scale: number, faces: boolean, references = false) =>
     get<RestoreJob>(`/api/assets/${h}/restorations`, undefined, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, scale, faces }),
+      body: JSON.stringify({ model, scale, faces, references }),
     }),
   faces: (h: string) => get<PhotoFaces>(`/api/assets/${h}/faces`),
   scanFaces: (h: string, force = false) =>
@@ -413,3 +415,8 @@ export const restoredUrl = (j: { id: number; created: number }, download = false
   `/api/restorations/${j.id}/image?v=${Math.round(j.created * 1000)}${download ? "&download=true" : ""}`;
 // A face, upright as its photo is shown (the server reads the stored rotation; no browser cache).
 export const faceUrl = (id: number) => `/api/faces/${id}/crop`;
+// A face of a photo in one of its restored pictures, or (job null) in the full-size original turned r times.
+export const runFaceUrl = (j: { id: number; created: number } | null, face: number, r = 0) =>
+  j
+    ? `/api/restorations/${j.id}/faces/${face}?v=${Math.round(j.created * 1000)}`
+    : `/api/restorations/0/faces/${face}?r=${r}&v=1`;

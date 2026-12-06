@@ -8,7 +8,8 @@ the viewer. Each result is a new picture kept by memento; the original is never 
 ## What the user gets
 
 - A **Restore** panel in the viewer of every photo: a super-resolution model, the final size (same, x2 or x4,
-  showing the pixels), and "restore faces".
+  showing the pixels), and "restore faces", optionally "with the references you chose" for the faces that have
+  them ([faces.md](faces.md), [ADR 0016](../adr/0016-faces-restored-with-their-references.md)).
 - The list of runs of that photo: model, size, time, faces found, where it ran, or the error. While a run is in
   progress it shows its stage, tiles done, seconds and an estimate of the time left, and a **Stop** button; a queued
   run can be cancelled.
@@ -20,7 +21,7 @@ the viewer. Each result is a new picture kept by memento; the original is never 
 - The photo as it is shown: if it was turned in the viewer ([ADR 0014](../adr/0014-rotation-stored-as-a-decision.md)),
   the model gets the turned picture, and the run keeps that rotation so its comparison stays aligned.
 - **Compare**: the result fills the stage and the original (or another result) covers its left part; drag across
-  the picture, or the slider, to move the dividing line.
+  the picture, or the slider, to move the dividing line. The photo's important faces are shown side by side below.
 - **Download** a result as JPEG, or **Delete** it.
 
 ## Models
@@ -33,6 +34,7 @@ the viewer. Each result is a new picture kept by memento; the original is never 
 | `codeformer` | CodeFormer, fidelity 0.7 | Faces; rebuilds features, may change the likeness | S-Lab 1.0, non-commercial only |
 | `yunet` | YuNet face detector | Finds faces for `codeformer` and for the face index ([faces.md](faces.md)) | MIT |
 | `sface` | SFace face recognizer | Tells whether two faces are the same person ([faces.md](faces.md)) | Apache-2.0 |
+| `dmdnet` + `dmdnet-dict` | DMDNet, restoring and reading references | Faces with references of the same person ([faces.md](faces.md)) | CC BY-NC-SA 4.0, non-commercial only |
 
 Files (in the models folder), each checked by SHA-256 before first use:
 
@@ -44,13 +46,16 @@ Files (in the models folder), each checked by SHA-256 before first use:
 | `CodeFormer_w0.7_512.onnx` (377 MB) | `452016fa794da6fc159dc2ffa9943dc385545b269dcd95bc84da1bd7f88763ad` |
 | `face_detection_yunet_2023mar.onnx` | `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4` |
 | `face_recognition_sface_2021dec.onnx` (37 MB) | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
+| `DMDNet_restore_512.onnx` (335 MB) | `ab358d0b9196bf3674c64ddfe12522b691c6b7ff80459d8b83cb524b31de0271` |
+| `DMDNet_references_512.onnx` (45 MB) | `45dc2c824b6f2cb47cd80536eb2e2d3de6d9e8a6a5577847cd52c2d962eecef3` |
 
-`scripts/export_restore_models.py` rebuilds the four converted files from the official weights (PyTorch needed
+`scripts/export_restore_models.py` rebuilds the six converted files from the official weights (PyTorch needed
 once, only for the conversion) and copies YuNet and SFace from OpenCV Zoo. A missing file only hides its model.
 
 ## How it works
 
-1. The viewer posts `{model, scale, faces}`; memento records a queued run in `res_jobs`.
+1. The viewer posts `{model, scale, faces, references}`; memento records a queued run in `res_jobs`, with the
+   references chosen at that moment when `references` is on.
 2. One background thread takes runs in order. It reads a copy of the picture (a file on disk, or an archive member
    streamed in memory), decodes it upright (RAW files give their largest embedded JPEG) and sends it as PNG to the
    runner.
@@ -58,6 +63,8 @@ once, only for the conversion) and copies YuNet and SFace from OpenCV Zoo. A mis
    blends the rest, so there are no seams), resizes to the chosen size (x4 then halve for x2, which also looks more
    natural), then restores faces: YuNet finds them, each is aligned to a 512 px crop, restored, and pasted back
    inside a soft oval that leaves hair and background alone. Faces under 24 px in the original are left alone.
+   Faces sent with references are cut from the picture before enlarging and restored by DMDNet instead
+   ([faces.md](faces.md)).
 4. The result comes back as JPEG (quality 95) and is written to `<memento.db>.restored/<ab>/<hash>-<run>.jpg`.
 
 Limits: enlarging up to 2.5 MP input; faces only, up to 40 MP.
@@ -70,7 +77,7 @@ start when it is back; memento asks again every 10 s. A run cut short because th
 
 | Table (memento.db) | Holds |
 | --- | --- |
-| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation)` | One row per run |
+| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation, refs)` | One row per run (`refs`: `{face: [references]}` when restored with references) |
 
 ## Where the models run
 
@@ -106,9 +113,10 @@ memento serve --models ~/memento-models                                         
 
 `memento models get` lists the models with their size, licence and whether they are present, and asks which to
 download: numbers, `all`, or Enter for the recommended ones (general v3, CodeFormer, YuNet, SFace: about 420 MB).
-`memento models get swinir-l` names them; `--yes` takes the recommended ones without asking; `--dir` picks another
-folder than `~/memento-models`. Each file is written as `.part` and kept only if its SHA-256 matches. YuNet and SFace
-come from OpenCV Zoo; the four models converted to ONNX come from the `models-v1` release of memento
+`memento models get swinir-l` names them (`dmdnet` brings `dmdnet-dict` with it); `--yes` takes the recommended
+ones without asking; `--dir` picks another folder than `~/memento-models`. Each file is written as `.part` and kept
+only if its SHA-256 matches. YuNet and SFace come from OpenCV Zoo; the models converted to ONNX come from the
+`models-v1` release of memento
 (`MEMENTO_MODELS_URL` points every download at a mirror folder). `memento worker` uses `~/memento-models` by default
 and, on a terminal, offers the download when the folder is empty.
 
@@ -120,8 +128,9 @@ Copy `~/.config/memento/worker-token` from the worker machine to the same path o
 `GET /api/restorations/<id>/image[?v=<created ms>][&download=true]` (cached by the browser only with `v`, because
 run ids start again in every memento.db), `DELETE /api/restorations/<id>` (cancels a queued run or
 deletes a finished one), `POST /api/restorations/<id>/stop`, and `only=restored` on the timeline lists. The worker:
-`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=` with the PNG as the body (409
-when stopped), all with `Authorization: Bearer <token>`.
+`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=&references=` with the PNG as the
+body, or with references a zip of the picture, the references and their points (409 when stopped), all with
+`Authorization: Bearer <token>`.
 
 ## Not in this feature
 

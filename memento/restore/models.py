@@ -22,7 +22,8 @@ OPENCV_ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/m
 @dataclass(frozen=True)
 class ModelInfo:
     id: str
-    kind: str          # "sr" (super-resolution), "face" (face restoration), "detector" or "recognizer"
+    kind: str          # "sr" (super-resolution), "face" (face restoration), "face-refs" (face restoration with
+                       # references of the same person) and its "refs-dict", "detector" or "recognizer"
     file: str
     sha256: str
     label: str
@@ -33,6 +34,7 @@ class ModelInfo:
     size: int = 0             # bytes, for the download
     url: str = ""             # default: the memento release
     recommended: bool = True  # offered first by 'memento models get'
+    needs: tuple = ()         # other files this model works with (downloaded with it)
 
     def source(self):
         mirror = os.environ.get("MEMENTO_MODELS_URL")
@@ -65,9 +67,19 @@ MODELS = {m.id: m for m in (
               "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
               "SFace face recognizer", "Apache-2.0", note="tells whether two faces are the same person (ADR 0015)",
               size=38696353, url=OPENCV_ZOO + "face_recognition_sface/face_recognition_sface_2021dec.onnx"),
+    ModelInfo("dmdnet", "face-refs", "DMDNet_restore_512.onnx",
+              "ab358d0b9196bf3674c64ddfe12522b691c6b7ff80459d8b83cb524b31de0271",
+              "DMDNet with references", "CC BY-NC-SA 4.0 (non-commercial use only)", 1,
+              "rebuilds a face from good pictures of the same person (ADR 0016)", size=335234023,
+              recommended=False, needs=("dmdnet-dict",)),
+    ModelInfo("dmdnet-dict", "refs-dict", "DMDNet_references_512.onnx",
+              "45dc2c824b6f2cb47cd80536eb2e2d3de6d9e8a6a5577847cd52c2d962eecef3",
+              "DMDNet reference reader", "CC BY-NC-SA 4.0 (non-commercial use only)",
+              note="turns each reference into what DMDNet copies from", size=44946927, recommended=False),
 )}
 
 FACE_MODEL, DETECTOR, RECOGNIZER = "codeformer", "yunet", "sface"
+REF_MODEL, REF_DICT = "dmdnet", "dmdnet-dict"
 
 
 class ModelError(Exception):
@@ -126,4 +138,4 @@ def sha256_file(path):
 def describe():
     """Public description of the models, for the API."""
     return [{"id": m.id, "kind": m.kind, "label": m.label, "licence": m.licence, "scale": m.scale, "note": m.note}
-            for m in MODELS.values() if m.kind in ("sr", "face")]
+            for m in MODELS.values() if m.kind in ("sr", "face", "face-refs")]

@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from .. import __version__
-from .engine import Cancelled, Options, OptionsError
+from .engine import Cancelled, Options, OptionsError, References
 
 MAX_BODY = 64 * 1024 * 1024
 
@@ -59,9 +59,10 @@ def create_worker_app(runner, token):
             raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
 
     @app.post("/restore")
-    async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0"):
+    async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0", references: str = "0"):
+        """The picture as the body (PNG), or with references a zip made by References.pack (ADR 0016)."""
         try:
-            opts = Options.from_params(model, scale, faces)
+            opts = Options.from_params(model, scale, faces, references)
         except OptionsError as err:
             raise HTTPException(400, str(err))
         size = int(request.headers.get("content-length") or 0)
@@ -70,9 +71,15 @@ def create_worker_app(runner, token):
         body = await request.body()
         if not body or len(body) > MAX_BODY:
             raise HTTPException(400 if not body else 413, "send one picture as the request body")
+        refs = None
         try:
+            if request.headers.get("content-type", "").startswith("application/zip"):
+                body, refs = References.unpack(body)
+            elif opts.references:
+                raise OptionsError("references are sent as a zip with the picture")
             from starlette.concurrency import run_in_threadpool
-            data, info = await run_in_threadpool(runner.run, body, opts)
+            args = (body, opts, refs) if refs else (body, opts)
+            data, info = await run_in_threadpool(runner.run, *args)
         except OptionsError as err:
             raise HTTPException(400, str(err))
         except Cancelled:

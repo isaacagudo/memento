@@ -5,6 +5,7 @@ picture (a file, or an archive member streamed in memory), sends the decoded pic
 worker, or this process) and writes the result as a new JPEG under ``<memento.db>.restored/``. Sources are only read.
 """
 
+import json
 import logging
 import os
 import threading
@@ -12,20 +13,26 @@ import time
 
 from .. import db as mdb
 from ..restore.engine import Cancelled, Options, OptionsError, WorkerError, check_size, describe_options, encode_png
-from . import preview, rotations
+from . import faces as face_index, preview, rotations
 
 log = logging.getLogger("memento.restore")
 RETRY_SECONDS = 10      # while the worker does not answer, queued runs wait and memento asks again this often
 
 COLUMNS = ("id", "hash", "model", "scale", "faces", "status", "error", "created", "finished", "seconds", "n_faces",
-           "width", "height", "file", "runner", "rotation")
+           "width", "height", "file", "runner", "rotation", "refs")
 
 
 def _row(r):
     d = dict(zip(COLUMNS, r))
     d["faces"] = bool(d["faces"])
     d["rotation"] = d["rotation"] or 0
+    d["refs"] = {int(k): v for k, v in json.loads(d["refs"]).items()} if d["refs"] else None
+    d["references"] = bool(d["refs"])
     return d
+
+
+def _options(job):
+    return Options(job["model"], job["scale"], job["faces"], bool(job["refs"]))
 
 
 class Restorations:
@@ -66,9 +73,15 @@ class Restorations:
         if w and h_px:
             check_size(w, h_px, opts)
         turns = rotations.get(con, h)   # the run keeps the rotation chosen when it was requested (ADR 0014)
-        cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created, rotation) "
-                          "VALUES (?, ?, ?, ?, 'queued', ?, ?)",
-                          (h, opts.model, opts.scale, int(opts.faces), time.time(), turns))
+        plan = None
+        if opts.references:             # and the references chosen then (ADR 0016)
+            plan = face_index.reference_plan(con, h)
+            if not plan:
+                raise OptionsError("no face of this photo has references yet: choose them under its faces")
+        cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created, rotation, refs) "
+                          "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)",
+                          (h, opts.model, opts.scale, int(opts.faces), time.time(), turns,
+                           json.dumps(plan) if plan else None))
         con.commit()
         self._start()
         self._wake.set()
@@ -232,7 +245,7 @@ class Restorations:
                     continue
                 t = time.perf_counter()
                 log.info("restoration #%d of %s: %s, started", job["id"], job["hash"][:12],
-                         describe_options(Options(job["model"], job["scale"], job["faces"])))
+                         describe_options(_options(job)))
                 try:
                     fields = self._process(con, job)
                     fields.update(status="done", error=None)
@@ -263,12 +276,21 @@ class Restorations:
         if data is None:
             raise OSError("no copy of this picture is reachable now")
         im = rotations.apply(preview.open_image(data, row[0], row[1]), job["rotation"]).convert("RGB")
-        opts = Options(job["model"], job["scale"], job["faces"]).validate()
+        opts = _options(job).validate()
         check_size(im.width, im.height, opts)
         log.info("restoration #%d: read %.1f MB, %dx%d", job["id"], len(data) / 1e6, im.width, im.height)
+        refs = None
+        if opts.references:
+            refs = face_index.build_references(con, self.db_path, h, job["refs"], job["rotation"], im.width,
+                                               im.height)
+            if not refs.faces:
+                raise OSError("none of the chosen references can be read now")
+            log.info("restoration #%d: %d face%s with %d reference%s", job["id"], len(refs.faces),
+                     "s" if len(refs.faces) != 1 else "", len(refs.pictures), "s" if len(refs.pictures) != 1 else "")
         if job["id"] in self._stopping:
             raise Cancelled("stopped")
-        out, info = self.runner.run(encode_png(im), opts)
+        png = encode_png(im)
+        out, info = self.runner.run(png, opts, refs) if refs else self.runner.run(png, opts)
         rel = os.path.join(h[:2], "%s-%d.jpg" % (h, job["id"]))
         dest = os.path.join(self.folder, rel)
         os.makedirs(os.path.dirname(dest), exist_ok=True)

@@ -301,6 +301,8 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         present = out.get("models") if isinstance(out.get("models"), dict) else {}
         if not present.get(restore_models.DETECTOR):
             present = dict(present, **{restore_models.FACE_MODEL: False})   # faces need the detector too
+        if not (present.get(restore_models.REF_DICT) and present.get(restore_models.FACE_MODEL)):
+            present = dict(present, **{restore_models.REF_MODEL: False})     # and references their reader too
         out["models"] = [dict(m, available=bool(present.get(m["id"]))) for m in restore_models.describe()]
         out["max_megapixels"] = MAX_SR_MEGAPIXELS
         out["seconds_per_megapixel"] = restorations.speeds(store.con())
@@ -313,11 +315,13 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         return {"items": restorations.list(store.con(), h)}
 
     @app.post("/api/assets/{h}/restorations", status_code=201)
-    def restoration_new(h: str, model: Optional[str] = Body(None), scale: int = Body(2), faces: bool = Body(False)):
-        """Queue a restoration run: a super-resolution model, the final scale (1, 2, 4) and/or face restoration."""
+    def restoration_new(h: str, model: Optional[str] = Body(None), scale: int = Body(2), faces: bool = Body(False),
+                        references: bool = Body(False)):
+        """Queue a restoration run: a super-resolution model, the final scale (1, 2, 4) and/or face restoration;
+        references: faces with references chosen are restored with them (ADR 0016)."""
         check_hash(h)
         try:
-            return restorations.submit(store.con(), h, Options(model or None, scale, faces))
+            return restorations.submit(store.con(), h, Options(model or None, scale, faces, references))
         except OptionsError as err:
             raise HTTPException(400, str(err))
         except LookupError as err:
@@ -422,6 +426,16 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         return Response(data, media_type="image/webp",
                         headers={"Cache-Control": "private, max-age=86400" if v and r is not None
                                  else "private, no-cache"})
+
+    @app.get("/api/restorations/{job_id}/faces/{face_id}")
+    def restoration_face(job_id: int, face_id: int, r: Optional[int] = None, v: Optional[str] = None):
+        """A face of the photo in one of its restored pictures (WebP), or in the full-size original when job_id is
+        0 (turned r quarter turns, default the user's rotation): the comparison face by face."""
+        if r is not None and r not in (0, 1, 2, 3):
+            raise HTTPException(400, "r is a number of quarter turns, 0-3")
+        data = face_call(faces.run_crop, job_id, face_id, r)
+        return Response(data, media_type="image/webp",
+                        headers={"Cache-Control": "private, max-age=86400" if v else "private, no-cache"})
 
     if (STATIC / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(STATIC), html=True), name="static")

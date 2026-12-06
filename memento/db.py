@@ -10,7 +10,8 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 4                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces)
+SCHEMA_VERSION = 5                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
+                                   # 5: references used by a restoration run)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -115,7 +116,8 @@ CREATE TABLE IF NOT EXISTS res_jobs (
     height   INTEGER,
     file     TEXT,                 -- relative to <memento.db>.restored/
     runner   TEXT,                 -- where it ran: "this computer" or the worker address
-    rotation INTEGER DEFAULT 0     -- quarter turns clockwise applied to the original before the run (ADR 0014)
+    rotation INTEGER DEFAULT 0,    -- quarter turns clockwise applied to the original before the run (ADR 0014)
+    refs     TEXT                  -- JSON {face id: [reference face ids]}: faces restored with references (ADR 0016)
 );
 CREATE INDEX IF NOT EXISTS idx_res_jobs_hash ON res_jobs(hash);
 
@@ -277,7 +279,7 @@ def _drop_stale_cache(con):
 
 
 # Columns added to tables that hold decisions or results (not a cache), for databases made by an older memento.
-ADDED_COLUMNS = (("res_jobs", "rotation", "INTEGER DEFAULT 0"),)
+ADDED_COLUMNS = (("res_jobs", "rotation", "INTEGER DEFAULT 0"), ("res_jobs", "refs", "TEXT"))
 
 
 def _add_columns(con):

@@ -197,6 +197,19 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
 .compare .tag.left { left: 10px; }
 .compare .tag.right { right: 64px; }
 .compare .slider { position: absolute; left: 10%; right: 10%; bottom: 12px; width: 80%; }
+.compare .faces-toggle {
+  position: absolute; top: 44px; right: 10px; padding: 2px 8px; border-radius: 4px; font-size: 12px; border: 0;
+  background: rgba(0, 0, 0, 0.55); color: #fff; cursor: pointer;
+}
+.compare .face-strip {
+  position: absolute; left: 10px; right: 10px; bottom: 40px; display: flex; gap: 10px; overflow-x: auto;
+  padding: 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.6); cursor: default;
+}
+.face-strip figure { margin: 0; flex: none; }
+.face-strip .pair { display: flex; gap: 2px; }
+.face-strip img { width: 128px; height: 128px; object-fit: cover; border-radius: 3px; grid-area: auto; }
+.face-strip figcaption { color: #ddd; font-size: 11px; text-align: center; margin-top: 3px; }
+.restore-form .check.sub { margin-left: 22px; }
 .rawtags { margin-top: 18px; }
 .rawtags summary { cursor: pointer; color: var(--accent); }
 .error { color: var(--warn); }

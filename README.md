@@ -35,7 +35,7 @@ photos because he cannot trust his memory. memento does the same with photos who
 | 🕰️ **Dates fixed in batches** | From file names, folders, neighbouring photos and camera clock offsets, always previewed and undoable | M3 |
 | 📦 **A clean library** | `YYYY/MM/` by date, deduplicated, tags written with ExifTool and verified, RAW kept with a JPEG | M3 |
 | 🗺️ **Places** | GPS from photos of the same event, GPX tracks, a map, and optional plugins that read clues in the picture | M4 |
-| 🪄 **Old photos restored** | Enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine. Turn sideways photos without touching the file. Mark the faces that matter and pick better faces of the same person from nearby photos as references | M7 |
+| 🪄 **Old photos restored** | Enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine. Turn sideways photos without touching the file. Mark the faces that matter, pick better faces of the same person from nearby photos as references, and restore those faces with them | M7 |
 
 ## 🖼️ What it looks like
 
@@ -87,7 +87,8 @@ and ffmpeg so archivero can index videos.
 Optional restoration (M7): `memento models get` asks which models to download (Enter takes the recommended ones,
 about 420 MB) into `~/memento-models` and checks each file's SHA-256. Then start `memento serve --models
 ~/memento-models`, or run `memento worker --listen <private ip> --provider coreml` on a faster machine (it offers the
-download itself on first start) and `memento serve --worker http://<that ip>:8766`. See [docs/features/restore.md](docs/features/restore.md).
+download itself on first start) and `memento serve --worker http://<that ip>:8766`. Restoring faces with references
+needs `memento models get dmdnet` too (380 MB, non-commercial licence). See [docs/features/restore.md](docs/features/restore.md).
 
 ## 🧭 How it works
 
