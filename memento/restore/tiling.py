@@ -6,11 +6,12 @@ Only the output buffer grows with the photo: (H*scale) x (W*scale) x 3 float32.
 """
 from __future__ import annotations
 
-from typing import Callable
+from typing import Callable, Optional
 
 import numpy as np
 
 Infer = Callable[[np.ndarray], np.ndarray]  # NCHW float32 in [0, 1] -> NCHW float32, spatially scaled
+OnTile = Callable[[int, int], None]         # (tiles done, tiles in all), called before each tile and at the end
 
 
 def _starts(length: int, tile: int, step: int) -> list[int]:
@@ -37,8 +38,10 @@ def _ramp(n_out: int, fade: int, fade_start: bool, fade_end: bool, margin: int =
     return w
 
 
-def upscale_tiled(img: np.ndarray, infer: Infer, scale: int = 4, tile: int = 128, overlap: int = 16) -> np.ndarray:
-    """Upscale an HxWx3 uint8 RGB image. `tile` and `overlap` are in input pixels.
+def upscale_tiled(img: np.ndarray, infer: Infer, scale: int = 4, tile: int = 128, overlap: int = 16,
+                  on_tile: Optional[OnTile] = None) -> np.ndarray:
+    """Upscale an HxWx3 uint8 RGB image. `tile` and `overlap` are in input pixels. `on_tile` reports progress
+    and may raise to stop between tiles.
 
     tile=128 keeps Real-ESRGAN x4plus under ~0.7 GB on CPU (measured); tile=256 needs ~1.9 GB.
     """
@@ -53,8 +56,12 @@ def upscale_tiled(img: np.ndarray, infer: Infer, scale: int = 4, tile: int = 128
     out = np.zeros((h * scale, w * scale, 3), np.float32)
     weight = np.zeros((h * scale, w * scale, 1), np.float32)
     src = img.astype(np.float32) / 255.0
+    total, done = len(ys) * len(xs), 0
     for y in ys:
         for x in xs:
+            if on_tile:
+                on_tile(done, total)
+            done += 1
             patch = src[y:y + th, x:x + tw].transpose(2, 0, 1)[None]
             res = infer(np.ascontiguousarray(patch))[0].transpose(1, 2, 0)
             if res.shape[:2] != (th * scale, tw * scale):
@@ -69,5 +76,7 @@ def upscale_tiled(img: np.ndarray, infer: Infer, scale: int = 4, tile: int = 128
             oy, ox = y * scale, x * scale
             out[oy:oy + th * scale, ox:ox + tw * scale] += res * m
             weight[oy:oy + th * scale, ox:ox + tw * scale] += m
+    if on_tile:
+        on_tile(done, total)
     out /= np.maximum(weight, 1e-8)
     return (np.clip(out, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)

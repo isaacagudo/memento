@@ -23,6 +23,7 @@ class ModelInfo:
     licence: str
     scale: int = 1     # sr: output / input size
     note: str = ""
+    accelerate: bool = True   # False: always on the CPU (CoreML splits the model into many parts and runs it slower)
 
 
 MODELS = {m.id: m for m in (
@@ -31,7 +32,7 @@ MODELS = {m.id: m for m in (
               "Real-ESRGAN general v3", "BSD-3-Clause", 4, "fast and natural, mild noise removal"),
     ModelInfo("swinir-l", "sr", "SwinIR-L_realx4_128.onnx",
               "f3cfe132855eda3b8c57725564bf86ef53eb7dfff8d4f6ad8549d0dbb6f7d552",
-              "SwinIR-L", "Apache-2.0", 4, "most detail, slow"),
+              "SwinIR-L", "Apache-2.0", 4, "most detail, slow", accelerate=False),
     ModelInfo("esrgan-x4plus", "sr", "RealESRGAN_x4plus_128.onnx",
               "7a0dbc57329d73e830c06e637c36968aa4bbfa3ee9e3f059f14535e4bd1fc234",
               "Real-ESRGAN x4plus", "BSD-3-Clause", 4, "strong, painterly on noisy photos"),

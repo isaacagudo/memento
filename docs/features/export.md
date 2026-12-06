@@ -12,6 +12,8 @@ as they were.
    exported with a JPEG beside them, with the same base name.
 3. **Write** the effective values with ExifTool: `DateTimeOriginal`, `CreateDate` and `OffsetTime*` for photos;
    QuickTime `CreateDate` in UTC for videos; GPS tags for both; XMP for formats that cannot carry EXIF.
+   A rotation chosen in the viewer ([ADR 0014](../adr/0014-rotation-stored-as-a-decision.md)) is applied to the
+   copy (EXIF `Orientation`, or a lossless turn of the pixels: decided with M3).
 4. **Tag** events and other groupings in the metadata instead of folders: XMP `dc:subject` and IPTC `Keywords` for
    flat tags, plus `lr:HierarchicalSubject` and `digiKam:TagsList` for hierarchical ones (`Event/2007 Rome trip`,
    `Source/Old laptop`).

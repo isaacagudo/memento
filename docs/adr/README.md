@@ -19,6 +19,7 @@ changes; a new record supersedes it and the old one's status points to the new o
 | [0011](0011-near-duplicates-from-dhash.md) | Near duplicates from archivero's dHash, confirmed by date and pixels; best version by quality | Accepted |
 | [0012](0012-local-photo-analysis-with-clip.md) | Local photo analysis with CLIP, served by an optional model worker | Accepted |
 | [0013](0013-on-demand-restoration-on-the-model-worker.md) | On-demand photo restoration from the viewer, run on the model worker | Accepted |
+| [0014](0014-rotation-stored-as-a-decision.md) | Rotation chosen in the viewer, stored as a decision and drawn everywhere | Accepted |
 
 
 Decisions about the media index and non-personal images live in

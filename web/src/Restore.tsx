@@ -2,15 +2,37 @@
 // original. Results are new pictures kept by memento; the original is never changed.
 
 import { useEffect, useRef, useState } from "react";
-import { api, previewUrl, RestoreJob, RestoreModel, RestoreStatus, restoredUrl } from "./api";
+import { api, previewUrl, RestoreJob, RestoreModel, RestoreProgress, RestoreStatus, restoredUrl } from "./api";
 
+// Asked once per page while restoration is available; asked again on each photo while it is not (worker down).
 let statusCache: Promise<RestoreStatus> | null = null;
-function restoreStatus() {
-  if (!statusCache) statusCache = api.restoreStatus().catch((e) => {
-    statusCache = null;
-    throw e;
-  });
+export function restoreStatus() {
+  if (!statusCache)
+    statusCache = api.restoreStatus().then(
+      (s) => {
+        if (!s.available) statusCache = null;
+        return s;
+      },
+      (e) => {
+        statusCache = null;
+        throw e;
+      },
+    );
   return statusCache;
+}
+
+export function progressLabel(p: RestoreProgress | null | undefined): string {
+  if (!p) return "";
+  if (p.stopping) {
+    return p.stage === "loading model" || p.stage === "loading face model"
+      ? "Stopping when the model is ready (CoreML compiles it the first time); to stop now, restart the worker"
+      : `Stopping…${p.note ? ` ${p.note}` : ""}`;
+  }
+  const parts = [p.stage];
+  if (p.total) parts.push(`${p.done}/${p.total}${p.percent != null ? ` (${p.percent}%)` : ""}`);
+  if (p.elapsed != null) parts.push(`${Math.round(p.elapsed)} s`);
+  if (p.eta != null) parts.push(`about ${p.eta} s left`);
+  return parts.join(" · ");
 }
 
 export function jobLabel(j: RestoreJob, models: RestoreModel[]): string {
@@ -23,13 +45,14 @@ export function jobLabel(j: RestoreJob, models: RestoreModel[]): string {
 
 interface PanelProps {
   hash: string;
-  width: number | null;
+  width: number | null; // as shown, after the user's rotation
   height: number | null;
   selected: RestoreJob | null;
   onSelect: (j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) => void;
+  onCount: (done: number) => void; // finished runs, for the mark on the timeline
 }
 
-export function RestorePanel({ hash, width, height, selected, onSelect }: PanelProps) {
+export function RestorePanel({ hash, width, height, selected, onSelect, onCount }: PanelProps) {
   const [status, setStatus] = useState<RestoreStatus | null>(null);
   const [jobs, setJobs] = useState<RestoreJob[]>([]);
   const [error, setError] = useState("");
@@ -37,6 +60,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
   const [scale, setScale] = useState(2);
   const [faces, setFaces] = useState(false);
   const [busy, setBusy] = useState(false);
+  const loaded = useRef(""); // the photo whose runs are in 'jobs'
 
   useEffect(() => {
     restoreStatus().then(setStatus, (e) => setError(String(e)));
@@ -50,6 +74,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
       api.restorations(hash).then(
         (items) => {
           if (!live) return;
+          loaded.current = hash;
           setJobs(items);
           if (items.some((j) => j.status === "queued" || j.status === "running")) timer = window.setTimeout(load, 2000);
         },
@@ -62,12 +87,31 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
     };
   }, [hash, busy]);
 
+  const done = jobs.filter((j) => j.status === "done").length;
+  const finished = useRef(-1);
+  useEffect(() => {
+    // a run that finishes changes the time estimates: ask again (not on the first load)
+    if (loaded.current === hash && finished.current >= 0 && done > finished.current) {
+      statusCache = null;
+      restoreStatus().then(setStatus, () => undefined);
+    }
+    if (loaded.current === hash) finished.current = done;
+  }, [hash, done]);
+  useEffect(() => {
+    finished.current = -1;
+  }, [hash]);
+  useEffect(() => {
+    if (loaded.current === hash) onCount(done);
+  }, [hash, done, onCount]);
+
   const models = status?.models ?? [];
   const sr = models.filter((m) => m.kind === "sr" && m.available);
   const faceModel = models.find((m) => m.kind === "face");
   const mp = width && height ? (width * height) / 1e6 : 0;
   const tooLarge = !!status && model !== "" && mp > status.max_megapixels;
   const maxScale = model === "" ? 1 : (models.find((m) => m.id === model)?.scale ?? 4);
+  const speed = model ? status?.seconds_per_megapixel?.[model] : undefined;
+  const estimate = speed && mp ? speed * mp : null;
 
   useEffect(() => {
     if (model === "") {
@@ -86,6 +130,13 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
         (e) => setError(String(e)),
       )
       .finally(() => setBusy(false));
+  };
+
+  const stop = (j: RestoreJob) => {
+    api.stopRestoration(j.id).then(
+      (r) => setJobs((js) => js.map((x) => (x.id === j.id ? { ...x, progress: r.progress } : x))),
+      (e) => setError(String(e)),
+    );
   };
 
   const remove = (j: RestoreJob) => {
@@ -146,6 +197,13 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
             <button className="run" onClick={run} disabled={busy || tooLarge || (sr.length === 0 && !faceModel?.available)}>
               Run
             </button>
+            {estimate != null && !tooLarge && (
+              <p className="muted small">
+                Enlarging this photo: about{" "}
+                {estimate < 90 ? `${Math.max(1, Math.round(estimate))} s` : `${Math.round(estimate / 60)} min`}, from your
+                earlier runs of this model{faces ? ", plus the faces" : ""}.
+              </p>
+            )}
             {tooLarge && (
               <p className="muted small">
                 {mp.toFixed(1)} MP is above {status.max_megapixels} MP: large photos do not need enlarging.
@@ -169,6 +227,9 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
                     j.faces ? ` · ${j.n_faces ?? 0} face${j.n_faces === 1 ? "" : "s"}` : ""
                   }${j.runner ? ` · ${j.runner}` : ""}`}
                 {j.status === "failed" && j.error}
+                {j.status === "running" && progressLabel(j.progress)}
+                {j.status === "stopped" && "Stopped before the end"}
+                {j.status === "queued" && j.note}
               </div>
               <div className="job-actions">
                 {j.status === "done" && (
@@ -176,14 +237,19 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
                     <button className="link" onClick={() => onSelect(selected?.id === j.id ? null : j, models, jobs)}>
                       {selected?.id === j.id ? "Hide comparison" : "Compare"}
                     </button>
-                    <a className="link" href={restoredUrl(j.id, true)}>
+                    <a className="link" href={restoredUrl(j, true)}>
                       Download
                     </a>
                   </>
                 )}
-                {(j.status === "done" || j.status === "failed") && (
+                {j.status === "running" && !j.progress?.stopping && (
+                  <button className="link" onClick={() => stop(j)}>
+                    Stop
+                  </button>
+                )}
+                {j.status !== "running" && (
                   <button className="link" onClick={() => remove(j)}>
-                    Delete
+                    {j.status === "queued" ? "Cancel" : "Delete"}
                   </button>
                 )}
               </div>
@@ -197,6 +263,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect }: PanelP
 
 export interface Side {
   id: number; // 0: the original
+  created: number;
   label: string;
 }
 
@@ -205,6 +272,7 @@ export interface Side {
 export function Compare({ hash, job, label, others }: { hash: string; job: RestoreJob; label: string; others: Side[] }) {
   const [at, setAt] = useState(50);
   const [left, setLeft] = useState(0);
+  const other = others.find((o) => o.id === left);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => setLeft(0), [job.id]);
   const move = (clientX: number) => {
@@ -222,9 +290,9 @@ export function Compare({ hash, job, label, others }: { hash: string; job: Resto
       }}
       onPointerMove={(e) => e.buttons && !(e.target as HTMLElement).closest("select, input") && move(e.clientX)}
     >
-      <img src={restoredUrl(job.id)} alt="Restored" draggable={false} />
+      <img src={restoredUrl(job)} alt="Restored" draggable={false} />
       <img
-        src={left ? restoredUrl(left) : previewUrl(hash)}
+        src={other ? restoredUrl(other) : previewUrl(hash, job.rotation)}
         alt="Left side"
         draggable={false}
         className="before"

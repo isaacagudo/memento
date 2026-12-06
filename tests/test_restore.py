@@ -241,6 +241,10 @@ def test_restore_runs_from_the_viewer(inventory, restore_client):
     dl = c.get("/api/restorations/%d/image?download=true" % job["id"])
     assert "attachment" in dl.headers["content-disposition"]
     assert runner.calls[-1] == Options("general-x4v3", 2, True)
+    assert c.get("/api/restore").json()["seconds_per_megapixel"] == {}         # runs with faces are left out
+    c.post("/api/assets/%s/restorations" % h, json={"model": "general-x4v3", "scale": 2})
+    _wait(c, h, 2)
+    assert c.get("/api/restore").json()["seconds_per_megapixel"]["general-x4v3"] == pytest.approx(0.01 / 0.48)
 
     # a picture found only inside a zip is streamed out of it
     hz = blake(files["zipped"])
@@ -249,7 +253,8 @@ def test_restore_runs_from_the_viewer(inventory, restore_client):
 
     assert c.delete("/api/restorations/%d" % job["id"]).json() == {"deleted": job["id"]}
     assert c.get("/api/restorations/%d/image" % job["id"]).status_code == 404
-    assert c.get("/api/assets/%s/restorations" % h).json()["items"] == []
+    left = [i["id"] for i in c.get("/api/assets/%s/restorations" % h).json()["items"]]
+    assert len(left) == 1 and job["id"] not in left
     assert snapshot(tree) == before                         # the backups were only read
 
 
@@ -288,3 +293,26 @@ def test_restore_off_without_runner(inventory, tmp_path):
         assert s["available"] is False and s["reason"]
         r = c.post("/api/assets/%s/restorations" % blake(files["dinner"]), json={"model": "general-x4v3"})
         assert r.status_code == 400
+
+
+def test_queued_run_can_be_cancelled(inventory, restore_client):
+    _, _, files = inventory
+    c, runner, _ = restore_client
+    release, started = threading.Event(), threading.Event()
+    run = runner.run
+
+    def slow(png, opts):
+        started.set()
+        release.wait(5)
+        return run(png, opts)
+    runner.run = slow
+    h = blake(files["old"])
+    first = c.post("/api/assets/%s/restorations" % h, json={"model": "general-x4v3", "scale": 2}).json()
+    second = c.post("/api/assets/%s/restorations" % h, json={"model": "swinir-l", "scale": 2}).json()
+    assert started.wait(5)
+    assert c.delete("/api/restorations/%d" % first["id"]).status_code == 409     # running: cannot be stopped
+    assert c.delete("/api/restorations/%d" % second["id"]).json() == {"deleted": second["id"]}
+    release.set()
+    items = _wait(c, h)
+    assert [(i["id"], i["status"]) for i in items] == [(first["id"], "done")]
+    assert len(runner.calls) == 1

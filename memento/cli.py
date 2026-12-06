@@ -83,7 +83,15 @@ def cmd_init(args):
              "" if args.db == DEFAULT_DB else " --db %s" % args.db))
 
 
+def _logging(args):
+    """Progress of restorations (and anything else memento logs) on the terminal, with the time."""
+    import logging
+    logging.basicConfig(level=getattr(logging, args.log_level.upper()), format="%(asctime)s %(message)s",
+                        datefmt="%H:%M:%S")
+
+
 def cmd_serve(args):
+    _logging(args)
     db_path = os.path.abspath(args.db)
     try:
         con = mdb.connect(db_path)
@@ -269,6 +277,7 @@ def _restore_runner(args):
 
 
 def cmd_worker(args):
+    _logging(args)
     missing = _missing_restore_modules()
     if missing:
         sys.exit("memento worker needs %s: %s" % (", ".join(missing), RESTORE_EXTRA))
@@ -290,7 +299,17 @@ def cmd_worker(args):
           % (os.path.expanduser(args.token_file), " (new)" if created else ""))
     if args.listen in ("0.0.0.0", "::"):
         print("Warning: listening on every interface. Prefer the private address the other machine uses.")
-    uvicorn.run(create_worker_app(runner, token), host=args.listen, port=args.port, log_level="warning")
+    print("Ctrl+C stops the run in progress and quits; press it twice to quit at once.")
+
+    class Server(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            if self.should_exit:      # second Ctrl+C: a model call or a CoreML compilation cannot be waited for
+                os._exit(130)
+            runner.cancel()
+            super().handle_exit(sig, frame)
+
+    Server(uvicorn.Config(create_worker_app(runner, token), host=args.listen, port=args.port,
+                          log_level="warning")).run()
 
 
 def _add_restore_args(p, local=True):
@@ -299,6 +318,9 @@ def _add_restore_args(p, local=True):
     p.add_argument("--provider", choices=("cpu", "coreml", "cuda"), default="cpu",
                    help="ONNX Runtime execution provider for the models (default: cpu)")
     p.add_argument("--threads", type=int, default=0, help="CPU threads for the models (0: all)")
+    p.add_argument("--log-level", choices=("debug", "info", "warning"), default="info",
+                   help="what restorations print: info shows each step and the progress every 10%%, debug every "
+                        "tile (default: info)")
 
 
 def main(argv=None):
