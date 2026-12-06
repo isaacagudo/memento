@@ -100,6 +100,15 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, picki
         (e) => setError(String(e)),
       );
   };
+  // the picker's choice, also on the face's own entry (the Restore panel offers references from it)
+  const patchFace = faces.patch;
+  const chosenRefs = useCallback(
+    (ids: number[]) => {
+      setChosen(ids);
+      if (picking) patchFace(picking.face, ids.length ? { refs: ids, important: true } : { refs: [] });
+    },
+    [picking, patchFace],
+  );
   const facesShown = isPhoto && showBoxes && !cmp && faces.data && !faces.data.stale ? faces.data.faces : [];
   return (
     <div className="viewer" role="dialog" aria-modal="true" aria-label="Viewer">
@@ -138,7 +147,7 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, picki
             stamp={refStamp}
             onGo={onGo}
             onDone={() => onPicking(null)}
-            onChosen={setChosen}
+            onChosen={chosenRefs}
           />}
         {a && m && (
           <Details
