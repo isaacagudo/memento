@@ -2,12 +2,16 @@
 """Rebuild memento's restoration models (ADR 0013) as ONNX files from the official weights.
 
 Downloads the official PyTorch weights from the projects' GitHub releases, clones the repositories that define
-SwinIR, CodeFormer and DMDNet, exports each model with a fixed input tile, checks it against PyTorch, and copies the
-YuNet face detector and the SFace face recognizer from OpenCV Zoo. Needs PyTorch, torchvision, scipy, timm, einops and
+SwinIR, CodeFormer, DMDNet and NAFNet, exports each model with a fixed input tile, checks it against PyTorch, and
+copies the YuNet face detector and the SFace face recognizer from OpenCV Zoo.
+
+NAFNet's weights (motion deblur, ADR 0018) are published on Google Drive only: download NAFNet-REDS-width64.pth and
+NAFNet-GoPro-width64.pth from the links in https://github.com/megvii-research/NAFNet (docs/REDS.md, docs/GoPro.md)
+and pass their folder with --nafnet; without it the two deblur models are skipped. Needs PyTorch, torchvision, scipy, timm, einops and
 onnx (only here, not to run memento):
 
     pip install torch torchvision scipy timm einops onnx onnxruntime
-    python scripts/export_restore_models.py --out ~/memento-models
+    python scripts/export_restore_models.py --out ~/memento-models [--nafnet ~/Downloads]
 
 Files whose bytes differ from memento's recorded SHA-256 (another PyTorch version can serialize differently) are
 listed in <out>/local-checksums.json, which memento accepts for files in that folder.
@@ -37,7 +41,9 @@ WEIGHTS = {
     "DMDNet.pth": "https://github.com/csxmli2016/DMDNet/releases/download/v1/DMDNet.pth",
 }
 REPOS = {"SwinIR": "https://github.com/JingyunLiang/SwinIR", "CodeFormer": "https://github.com/sczhou/CodeFormer",
-         "DMDNet": "https://github.com/csxmli2016/DMDNet"}
+         "DMDNet": "https://github.com/csxmli2016/DMDNet", "NAFNet": "https://github.com/megvii-research/NAFNet"}
+NAFNET = {"nafnet-reds": "NAFNet-REDS-width64.pth", "nafnet-gopro": "NAFNet-GoPro-width64.pth"}
+DEBLUR_TILE = 384   # NAFNet pools over the whole tile (channel attention): 384 beat 256 in the tests (ADR 0018)
 # DMDNet's eye, eye, nose and mouth boxes in a 512 px face aligned by five points (FFHQ template): faces are aligned
 # before the model, so the boxes are the same for every face and no 68-point landmark detector is needed (ADR 0016).
 DMDNET_BOXES = [[148, 184, 234, 269], [275, 184, 361, 270], [224, 276, 286, 338], [195, 318, 315, 437]]
@@ -69,6 +75,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, help="models folder to write")
     ap.add_argument("--work", default=None, help="downloads and clones (default: <out>/.build)")
+    ap.add_argument("--nafnet", default=None, help="folder with NAFNet's official .pth files (Google Drive)")
     a = ap.parse_args()
     out = os.path.abspath(os.path.expanduser(a.out))
     work = os.path.abspath(os.path.expanduser(a.work or os.path.join(out, ".build")))
@@ -208,11 +215,20 @@ def main():
 
     export_dmdnet(os.path.join(work, "DMDNet"), w["DMDNet.pth"], out, MODELS)
 
+    skipped = set()
+    if a.nafnet:
+        export_nafnet(os.path.join(work, "NAFNet"), os.path.expanduser(a.nafnet), out, MODELS, load_module)
+    else:
+        skipped = set(NAFNET)
+        print("NAFNet (motion deblur) skipped: pass --nafnet FOLDER with its .pth files")
+
     fetch(YUNET, os.path.join(out, MODELS["yunet"].file))
     fetch(SFACE, os.path.join(out, MODELS["sface"].file))
 
     local = {}
     for m in MODELS.values():
+        if m.id in skipped:
+            continue
         got = sha256(os.path.join(out, m.file))
         same = got == m.sha256
         print("%-40s %s" % (m.file, "matches memento's SHA-256" if same else "differs: listed in local-checksums.json"))
@@ -325,3 +341,46 @@ def export_dmdnet(repo, weights, out, MODELS):
 
 if __name__ == "__main__":
     main()
+
+
+def test_picture(size, seed=0):
+    """A synthetic photo-like picture (flat areas, edges, a horizontal smear, a little noise) in [0, 1], NCHW. White
+    noise is a poor check for NAFNet: its deep stack of LayerNorms is ill-conditioned on it in float32."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    img = np.zeros((size, size, 3), np.float32) + rng.random(3)
+    for _ in range(40):
+        x0, y0 = rng.integers(0, size, 2)
+        w, h = rng.integers(8, size // 2, 2)
+        img[y0:y0 + h, x0:x0 + w] = rng.random(3)
+    k = np.ones(15, np.float32) / 15
+    img = np.apply_along_axis(lambda r: np.convolve(r, k, mode="same"), 1, img)
+    img = np.clip(img + rng.normal(0, 0.01, img.shape), 0, 1).astype(np.float32)
+    return np.ascontiguousarray(img.transpose(2, 0, 1)[None])
+
+
+def export_nafnet(repo, folder, out, MODELS, load_module):
+    """NAFNet width 64 (REDS and GoPro), motion deblur at the same size, fixed DEBLUR_TILE input (ADR 0018)."""
+    import numpy as np
+    import onnxruntime as ort
+    import torch
+
+    archs = os.path.join(repo, "basicsr", "models", "archs")
+    for name in ("basicsr.models", "basicsr.models.archs"):
+        sys.modules.setdefault(name, types.ModuleType(name))
+    for name in ("arch_util", "local_arch", "NAFNet_arch"):
+        load_module("basicsr.models.archs." + name, os.path.join(archs, name + ".py"))
+    NAFNet = sys.modules["basicsr.models.archs.NAFNet_arch"].NAFNet
+    x = torch.from_numpy(test_picture(DEBLUR_TILE))
+    for model_id, pth in NAFNET.items():
+        info = MODELS[model_id]
+        net = NAFNet(img_channel=3, width=64, middle_blk_num=1, enc_blk_nums=[1, 1, 1, 28], dec_blk_nums=[1, 1, 1, 1])
+        sd = torch.load(os.path.join(folder, pth), map_location="cpu", weights_only=True)
+        net.load_state_dict(sd.get("params", sd))
+        net.eval()
+        dest = os.path.join(out, info.file)
+        torch.onnx.export(net, x, dest, input_names=["input"], output_names=["output"], opset_version=17,
+                          dynamo=False)
+        got = ort.InferenceSession(dest, providers=["CPUExecutionProvider"]).run(None, {"input": x.numpy()})[0]
+        print("%-40s max diff vs PyTorch %.1e" % (info.file, float(np.abs(got - net(x).numpy()).max())))

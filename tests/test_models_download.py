@@ -72,7 +72,7 @@ def test_choose(mirror):
     assert download.choose(str(dest), ask=lambda _: "sface,1", out=out) == ["sface", "general-x4v3"]
     assert len(download.choose(str(dest), ask=lambda _: "all", out=out)) == len(models.MODELS)
     with pytest.raises(ValueError):
-        download.choose(str(dest), ask=lambda _: "9", out=out)
+        download.choose(str(dest), ask=lambda _: "99", out=out)
 
 
 def test_worker_without_models_says_how_to_get_them(tmp_path, monkeypatch):

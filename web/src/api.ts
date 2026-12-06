@@ -154,7 +154,7 @@ export interface RawTags {
 
 export interface RestoreModel {
   id: string;
-  kind: "sr" | "face" | "face-refs";
+  kind: "deblur" | "sr" | "face" | "face-refs";
   label: string;
   licence: string;
   scale: number;
@@ -170,6 +170,7 @@ export interface RestoreStatus {
   provider?: string;
   models: RestoreModel[];
   max_megapixels: number;
+  max_deblur_megapixels?: number; // motion deblur works on the original size (ADR 0018)
 }
 
 export interface RestoreJob {
@@ -190,6 +191,7 @@ export interface RestoreJob {
   rotation: number; // quarter turns the original was given before the run (ADR 0014)
   refs: Record<string, number[]> | null; // faces restored with references: face id -> reference face ids (ADR 0016)
   references: boolean;
+  deblur: string | null; // motion-deblur model run first (ADR 0018)
   progress?: RestoreProgress | null; // while running
   note?: string; // queued: why it has not started
 }
@@ -362,11 +364,11 @@ export const api = {
   restoreStatus: () => get<RestoreStatus>("/api/restore"),
   restoreOverview: () => get<RestoreOverview>("/api/restorations"),
   restorations: (h: string) => get<{ items: RestoreJob[] }>(`/api/assets/${h}/restorations`).then((r) => r.items),
-  restore: (h: string, model: string | null, scale: number, faces: boolean, references = false) =>
+  restore: (h: string, model: string | null, scale: number, faces: boolean, references = false, deblur: string | null = null) =>
     get<RestoreJob>(`/api/assets/${h}/restorations`, undefined, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, scale, faces, references }),
+      body: JSON.stringify({ model, scale, faces, references, deblur }),
     }),
   faces: (h: string) => get<PhotoFaces>(`/api/assets/${h}/faces`),
   scanFaces: (h: string, force = false) =>

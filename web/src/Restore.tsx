@@ -34,7 +34,7 @@ export function restoreStatus() {
 export function progressLabel(p: RestoreProgress | null | undefined): string {
   if (!p) return "";
   if (p.stopping) {
-    return p.stage === "loading model" || p.stage === "loading face model"
+    return p.stage === "loading model" || p.stage === "loading face model" || p.stage === "loading deblur model"
       ? "Stopping when the model is ready (CoreML compiles it the first time); to stop now, restart the worker"
       : `Stopping…${p.note ? ` ${p.note}` : ""}`;
   }
@@ -47,10 +47,16 @@ export function progressLabel(p: RestoreProgress | null | undefined): string {
 
 export function jobLabel(j: RestoreJob, models: RestoreModel[]): string {
   const m = models.find((x) => x.id === j.model);
-  const parts = [m ? m.label : j.model ? j.model : "Faces only"];
+  const d = j.deblur ? (models.find((x) => x.id === j.deblur)?.label ?? j.deblur) : "";
+  const parts = [m ? m.label : j.model ? j.model : j.faces ? "Faces only" : ""];
   if (j.model) parts[0] += ` x${j.scale}`;
   if (j.faces && j.model) parts.push(j.references ? "faces with references" : "faces");
   else if (j.references) parts[0] = "Faces with references";
+  if (d) {
+    if (parts[0] === "") return `Motion blur removed (${d})`;
+    if (!j.model) parts[0] = parts[0].toLowerCase();
+    parts.unshift(`Motion fix (${d})`);
+  }
   return parts.join(" + ");
 }
 
@@ -72,6 +78,8 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
   const [scale, setScale] = useState(2);
   const [faces, setFaces] = useState(false);
   const [useRefs, setUseRefs] = useState(true);
+  const [deblurOn, setDeblurOn] = useState(false); // off by default: on sharp photos it can add halos (ADR 0018)
+  const [deblur, setDeblur] = useState("nafnet-reds");
   const [busy, setBusy] = useState(false);
   const loaded = useRef(""); // the photo whose runs are in 'jobs'
 
@@ -119,27 +127,38 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
 
   const models = status?.models ?? [];
   const sr = models.filter((m) => m.kind === "sr" && m.available);
+  const deblurModels = models.filter((m) => m.kind === "deblur");
+  const deblurReady = deblurModels.filter((m) => m.available);
+  const useDeblur = deblurOn && deblurReady.some((m) => m.id === deblur);
   const faceModel = models.find((m) => m.kind === "face");
   const refModel = models.find((m) => m.kind === "face-refs");
   const withRefs = faces && useRefs && refFaces > 0 && !!refModel?.available;
   const mp = width && height ? (width * height) / 1e6 : 0;
-  const tooLarge = !!status && model !== "" && mp > status.max_megapixels;
+  const tooLarge =
+    !!status &&
+    ((model !== "" && mp > status.max_megapixels) ||
+      (useDeblur && mp > (status.max_deblur_megapixels ?? status.max_megapixels)));
   const maxScale = model === "" ? 1 : (models.find((m) => m.id === model)?.scale ?? 4);
-  const speed = model ? status?.seconds_per_megapixel?.[model] : undefined;
-  const estimate = speed && mp ? speed * mp : null;
+  const speeds = status?.seconds_per_megapixel ?? {};
+  const steps = [model ? speeds[model] : 0, useDeblur ? speeds[deblur] : 0];
+  const estimate = mp && steps.every((x) => x != null) && steps.some((x) => x) ? steps.reduce((a, b) => a + b, 0) * mp : null;
 
   useEffect(() => {
     if (model === "") {
       setScale(1);
-      setFaces(true);
+      if (!useDeblur) setFaces(true);
     } else if (scale > maxScale) setScale(maxScale);
-  }, [model, maxScale, scale]);
+  }, [model, maxScale, scale, useDeblur]);
+
+  useEffect(() => {
+    if (deblurReady.length && !deblurReady.some((m) => m.id === deblur)) setDeblur(deblurReady[0].id);
+  }, [deblurReady, deblur]);
 
   const run = () => {
     setBusy(true);
     setError("");
     api
-      .restore(hash, model || null, scale, faces, withRefs)
+      .restore(hash, model || null, scale, faces, withRefs, useDeblur ? deblur : null)
       .then(
         () => undefined,
         (e) => setError(String(e)),
@@ -174,6 +193,30 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
             {status.provider ? ` (${status.provider})` : ""}. The result is a new picture; the original is not changed.
           </p>
           <div className="restore-form">
+            {deblurModels.length > 0 && (
+              <label className="check" title="Run before enlarging, at the original size">
+                <input
+                  type="checkbox"
+                  checked={useDeblur}
+                  disabled={deblurReady.length === 0}
+                  onChange={(e) => setDeblurOn(e.target.checked)}
+                />
+                Correct motion blur first
+                {deblurReady.length > 1 ? (
+                  <select value={deblur} onChange={(e) => setDeblur(e.target.value)} disabled={!useDeblur}>
+                    {deblurReady.map((m) => (
+                      <option key={m.id} value={m.id} title={m.licence}>
+                        {m.label}: {m.note}
+                      </option>
+                    ))}
+                  </select>
+                ) : deblurReady.length === 1 ? (
+                  <span className="muted"> ({deblurReady[0].label})</span>
+                ) : (
+                  <span className="muted"> · needs a motion-deblur model on the worker: memento models get nafnet-reds</span>
+                )}
+              </label>
+            )}
             <label>
               Model
               <select value={model} onChange={(e) => setModel(e.target.value)}>
@@ -182,7 +225,9 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
                     {m.label}: {m.note}
                   </option>
                 ))}
-                {faceModel?.available && <option value="">No enlarging (faces only)</option>}
+                {(faceModel?.available || useDeblur) && (
+                  <option value="">{useDeblur ? "No enlarging" : "No enlarging (faces only)"}</option>
+                )}
               </select>
             </label>
             <label>
@@ -203,7 +248,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
                 <input
                   type="checkbox"
                   checked={faces}
-                  disabled={!faceModel.available || model === ""}
+                  disabled={!faceModel.available || (model === "" && !useDeblur)}
                   onChange={(e) => setFaces(e.target.checked)}
                 />
                 Restore faces ({faceModel.note})
@@ -224,19 +269,25 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
                 )}
               </label>
             )}
-            <button className="run" onClick={run} disabled={busy || tooLarge || (sr.length === 0 && !faceModel?.available)}>
+            <button
+              className="run"
+              onClick={run}
+              disabled={busy || tooLarge || (model === "" && !faces && !useDeblur) || (sr.length === 0 && !faceModel?.available && !useDeblur)}
+            >
               Run
             </button>
             {estimate != null && !tooLarge && (
               <p className="muted small">
-                Enlarging this photo: about{" "}
+                {useDeblur && model ? "Deblurring and enlarging" : useDeblur ? "Deblurring" : "Enlarging"} this photo: about{" "}
                 {estimate < 90 ? `${Math.max(1, Math.round(estimate))} s` : `${Math.round(estimate / 60)} min`}, from your
-                earlier runs of this model{faces ? ", plus the faces" : ""}.
+                earlier runs{faces ? ", plus the faces" : ""}.
               </p>
             )}
             {tooLarge && (
               <p className="muted small">
-                {mp.toFixed(1)} MP is above {status.max_megapixels} MP: large photos do not need enlarging.
+                {model !== "" && mp > status.max_megapixels
+                  ? `${mp.toFixed(1)} MP is above ${status.max_megapixels} MP: large photos do not need enlarging.`
+                  : `${mp.toFixed(1)} MP is above ${status.max_deblur_megapixels} MP for motion deblur.`}
               </p>
             )}
           </div>
