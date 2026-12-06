@@ -60,11 +60,11 @@ def create_worker_app(runner, token):
 
     @app.post("/restore")
     async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0", references: str = "0",
-                      deblur: str = ""):
+                      deblur: str = "", deblur_passes: int = 1):
         """The picture as the body (PNG), or with references a zip made by References.pack (ADR 0016); deblur: a
         motion-deblur model run first (ADR 0018)."""
         try:
-            opts = Options.from_params(model, scale, faces, references, deblur)
+            opts = Options.from_params(model, scale, faces, references, deblur, deblur_passes)
         except OptionsError as err:
             raise HTTPException(400, str(err))
         size = int(request.headers.get("content-length") or 0)

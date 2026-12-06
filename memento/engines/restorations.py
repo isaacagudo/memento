@@ -19,7 +19,7 @@ log = logging.getLogger("memento.restore")
 RETRY_SECONDS = 10      # while the worker does not answer, queued runs wait and memento asks again this often
 
 COLUMNS = ("id", "hash", "model", "scale", "faces", "status", "error", "created", "finished", "seconds", "n_faces",
-           "width", "height", "file", "runner", "rotation", "refs", "deblur")
+           "width", "height", "file", "runner", "rotation", "refs", "deblur", "deblur_passes")
 
 
 def _row(r):
@@ -32,7 +32,8 @@ def _row(r):
 
 
 def _options(job):
-    return Options(job["model"], job["scale"], job["faces"], bool(job["refs"]), job["deblur"])
+    return Options(job["model"], job["scale"], job["faces"], bool(job["refs"]), job["deblur"],
+                   job["deblur_passes"] or 1)
 
 
 class Restorations:
@@ -78,10 +79,10 @@ class Restorations:
             plan = face_index.reference_plan(con, h)
             if not plan:
                 raise OptionsError("no face of this photo has references yet: choose them under its faces")
-        cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created, rotation, refs, deblur) "
-                          "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+        cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created, rotation, refs, deblur, "
+                          "deblur_passes) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
                           (h, opts.model, opts.scale, int(opts.faces), time.time(), turns,
-                           json.dumps(plan) if plan else None, opts.deblur))
+                           json.dumps(plan) if plan else None, opts.deblur, opts.deblur_passes))
         con.commit()
         self._start()
         self._wake.set()
@@ -119,10 +120,11 @@ class Restorations:
 
     def speeds(self, con, recent=5):
         """Seconds per input megapixel of each model, the median of its last finished runs of that model alone
-        (no faces; motion deblur alone for a deblur model): the viewer turns it into an estimate before a run."""
+        (no faces; one pass of motion deblur alone for a deblur model): the viewer turns it into an estimate."""
         out = {}
         rows = con.execute("SELECT COALESCE(model, deblur), seconds, width, height, scale FROM res_jobs "
                            "WHERE status = 'done' AND faces = 0 AND (model IS NULL) <> (deblur IS NULL) "
+                           "AND COALESCE(deblur_passes, 1) = 1 "
                            "AND seconds > 0 AND width > 0 AND height > 0 ORDER BY id DESC").fetchall()
         for model, seconds, w, h, scale in rows:
             per = out.setdefault(model, [])

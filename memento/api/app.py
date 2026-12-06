@@ -24,7 +24,7 @@ from ..engines import catalog, duplicates, preview, rotations, tags
 from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
-from ..restore.engine import MAX_DEBLUR_MEGAPIXELS, MAX_SR_MEGAPIXELS, Options, OptionsError
+from ..restore.engine import MAX_DEBLUR_MEGAPIXELS, MAX_DEBLUR_PASSES, MAX_SR_MEGAPIXELS, Options, OptionsError
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 HASH_RE = re.compile(r"^[0-9a-f]{16,128}$")
@@ -306,6 +306,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         out["models"] = [dict(m, available=bool(present.get(m["id"]))) for m in restore_models.describe()]
         out["max_megapixels"] = MAX_SR_MEGAPIXELS
         out["max_deblur_megapixels"] = MAX_DEBLUR_MEGAPIXELS
+        out["max_deblur_passes"] = MAX_DEBLUR_PASSES
         out["seconds_per_megapixel"] = restorations.speeds(store.con())
         return out
 
@@ -317,14 +318,15 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
 
     @app.post("/api/assets/{h}/restorations", status_code=201)
     def restoration_new(h: str, model: Optional[str] = Body(None), scale: int = Body(2), faces: bool = Body(False),
-                        references: bool = Body(False), deblur: Optional[str] = Body(None)):
+                        references: bool = Body(False), deblur: Optional[str] = Body(None),
+                        deblur_passes: int = Body(1)):
         """Queue a restoration run: motion deblur first (ADR 0018), a super-resolution model, the final scale
         (1, 2, 4) and/or face restoration; references: faces with references chosen are restored with them
         (ADR 0016)."""
         check_hash(h)
         try:
             return restorations.submit(store.con(), h, Options(model or None, scale, faces, references,
-                                                               deblur or None))
+                                                               deblur or None, deblur_passes))
         except OptionsError as err:
             raise HTTPException(400, str(err))
         except LookupError as err:

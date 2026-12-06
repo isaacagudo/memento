@@ -47,7 +47,8 @@ export function progressLabel(p: RestoreProgress | null | undefined): string {
 
 export function jobLabel(j: RestoreJob, models: RestoreModel[]): string {
   const m = models.find((x) => x.id === j.model);
-  const d = j.deblur ? (models.find((x) => x.id === j.deblur)?.label ?? j.deblur) : "";
+  const passes = j.deblur_passes && j.deblur_passes > 1 ? `, ${j.deblur_passes} passes` : "";
+  const d = j.deblur ? `${models.find((x) => x.id === j.deblur)?.label ?? j.deblur}${passes}` : "";
   const parts = [m ? m.label : j.model ? j.model : j.faces ? "Faces only" : ""];
   if (j.model) parts[0] += ` x${j.scale}`;
   if (j.faces && j.model) parts.push(j.references ? "faces with references" : "faces");
@@ -80,6 +81,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
   const [useRefs, setUseRefs] = useState(true);
   const [deblurOn, setDeblurOn] = useState(false); // off by default: on sharp photos it can add halos (ADR 0018)
   const [deblur, setDeblur] = useState("nafnet-reds");
+  const [passes, setPasses] = useState(1); // a second pass can sharpen more; judge it on the photo
   const [busy, setBusy] = useState(false);
   const loaded = useRef(""); // the photo whose runs are in 'jobs'
 
@@ -140,7 +142,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
       (useDeblur && mp > (status.max_deblur_megapixels ?? status.max_megapixels)));
   const maxScale = model === "" ? 1 : (models.find((m) => m.id === model)?.scale ?? 4);
   const speeds = status?.seconds_per_megapixel ?? {};
-  const steps = [model ? speeds[model] : 0, useDeblur ? speeds[deblur] : 0];
+  const steps = [model ? speeds[model] : 0, useDeblur && speeds[deblur] != null ? speeds[deblur] * passes : useDeblur ? undefined : 0];
   const estimate = mp && steps.every((x) => x != null) && steps.some((x) => x) ? steps.reduce((a, b) => a + b, 0) * mp : null;
 
   useEffect(() => {
@@ -158,7 +160,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
     setBusy(true);
     setError("");
     api
-      .restore(hash, model || null, scale, faces, withRefs, useDeblur ? deblur : null)
+      .restore(hash, model || null, scale, faces, withRefs, useDeblur ? deblur : null, useDeblur ? passes : 1)
       .then(
         () => undefined,
         (e) => setError(String(e)),
@@ -215,6 +217,18 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
                 ) : (
                   <span className="muted"> · needs a motion-deblur model on the worker: memento models get nafnet-reds</span>
                 )}
+              </label>
+            )}
+            {useDeblur && (
+              <label className="sub" title="Each pass runs on the result of the previous one: sharper, but it can overdo it">
+                Passes
+                <select value={passes} onChange={(e) => setPasses(Number(e.target.value))}>
+                  {Array.from({ length: status.max_deblur_passes ?? 3 }, (_, i) => i + 1).map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
               </label>
             )}
             <label>

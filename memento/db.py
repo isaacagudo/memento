@@ -118,7 +118,8 @@ CREATE TABLE IF NOT EXISTS res_jobs (
     runner   TEXT,                 -- where it ran: "this computer" or the worker address
     rotation INTEGER DEFAULT 0,    -- quarter turns clockwise applied to the original before the run (ADR 0014)
     refs     TEXT,                 -- JSON {face id: [reference face ids]}: faces restored with references (ADR 0016)
-    deblur   TEXT                  -- motion-deblur model run first, NULL: none (ADR 0018)
+    deblur   TEXT,                 -- motion-deblur model run first, NULL: none (ADR 0018)
+    deblur_passes INTEGER DEFAULT 1 -- times the deblur model ran, each on the previous result
 );
 CREATE INDEX IF NOT EXISTS idx_res_jobs_hash ON res_jobs(hash);
 
@@ -281,7 +282,7 @@ def _drop_stale_cache(con):
 
 # Columns added to tables that hold decisions or results (not a cache), for databases made by an older memento.
 ADDED_COLUMNS = (("res_jobs", "rotation", "INTEGER DEFAULT 0"), ("res_jobs", "refs", "TEXT"),
-                 ("res_jobs", "deblur", "TEXT"))
+                 ("res_jobs", "deblur", "TEXT"), ("res_jobs", "deblur_passes", "INTEGER DEFAULT 1"))
 
 
 def _add_columns(con):

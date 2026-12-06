@@ -23,7 +23,8 @@ MAX_SR_MEGAPIXELS = 2.5      # input size for super-resolution: x4 of 2.5 MP is 
 MAX_DEBLUR_MEGAPIXELS = 16.0 # motion deblur at the original size: about 1 min on a Mac with CoreML (ADR 0018)
 MAX_MEGAPIXELS = 40.0        # any input (faces only)
 DEBLUR_OVERLAP = 64          # long smears need more context at the tile borders than enlarging does
-DEBLUR_CACHE = 4             # deblurred pictures kept in memory, so another enlarging of the same photo reuses one
+DEBLUR_CACHE = 6             # deblurred pictures kept in memory (one per pass), reused by the next runs of a photo
+MAX_DEBLUR_PASSES = 3        # a second pass can sharpen more; a third rarely helps (ADR 0018)
 JPEG_QUALITY = 95
 
 PROVIDERS = {
@@ -122,6 +123,7 @@ class Options:
     faces: bool = False                   # restore faces after super-resolution
     references: bool = False              # faces sent with references: DMDNet with them (ADR 0016)
     deblur: str | None = None             # motion-deblur model run first, at the original size (ADR 0018)
+    deblur_passes: int = 1                # times the deblur model runs, each on the previous result
 
     def validate(self):
         if self.references and not self.faces:
@@ -132,6 +134,10 @@ class Options:
             info = MODELS.get(self.deblur)
             if info is None or info.kind != "deblur":
                 raise OptionsError("unknown motion-deblur model %r" % self.deblur)
+        if not 1 <= self.deblur_passes <= MAX_DEBLUR_PASSES:
+            raise OptionsError("motion deblur runs 1 to %d times" % MAX_DEBLUR_PASSES)
+        if self.deblur_passes > 1 and not self.deblur:
+            raise OptionsError("passes are for motion deblur")
         if self.model is None:
             if not self.faces and not self.deblur:
                 raise OptionsError("choose motion deblur, a super-resolution model, faces, or several")
@@ -147,16 +153,17 @@ class Options:
 
     def to_params(self):
         return {"model": self.model or "", "scale": str(self.scale), "faces": "1" if self.faces else "0",
-                "references": "1" if self.references else "0", "deblur": self.deblur or ""}
+                "references": "1" if self.references else "0", "deblur": self.deblur or "",
+                "deblur_passes": str(self.deblur_passes)}
 
     @classmethod
-    def from_params(cls, model=None, scale=2, faces=False, references=False, deblur=None):
+    def from_params(cls, model=None, scale=2, faces=False, references=False, deblur=None, deblur_passes=1):
         yes = (True, 1, "1", "true", "yes")
         try:
-            scale = int(scale)
+            scale, deblur_passes = int(scale), int(deblur_passes or 1)
         except (TypeError, ValueError):
-            raise OptionsError("scale must be a number")
-        return cls(model or None, scale, faces in yes, references in yes, deblur or None).validate()
+            raise OptionsError("scale and passes must be numbers")
+        return cls(model or None, scale, faces in yes, references in yes, deblur or None, deblur_passes).validate()
 
 
 @dataclass
@@ -425,7 +432,7 @@ class Restorer:
         self._sessions = {}
         self._lock = threading.Lock()
         self._analyzer = None
-        self._deblurred = {}    # (picture digest, model) -> deblurred picture, the latest DEBLUR_CACHE
+        self._deblurred = {}    # (picture digest, model, passes) -> deblurred picture, the latest DEBLUR_CACHE
 
     def analyzer(self):
         """The face analyzer (ADR 0015), created on first use."""
@@ -470,27 +477,37 @@ class Restorer:
                 targets.append({"points": np.asarray(f["points"], np.float32).reshape(5, 2) * scale, "entries": got})
         return targets, model
 
-    def deblur(self, rgb, model_id, progress):
-        """Motion deblur at the original size; the result is kept for the next runs on the same picture (only
-        the enlarging or the faces change between them)."""
+    def deblur(self, rgb, model_id, progress, passes=1):
+        """Motion deblur at the original size, 'passes' times, each pass on the previous result. Every pass is kept
+        for the next runs on the same picture: changing only the enlarging or the faces, or asking one more pass,
+        does not redo the passes already made."""
         import hashlib
 
-        key = (hashlib.sha256(rgb.tobytes() + repr(rgb.shape).encode()).hexdigest(), model_id)
+        digest = hashlib.sha256(rgb.tobytes() + repr(rgb.shape).encode()).hexdigest()
+        done, out = 0, rgb
         with self._lock:
-            hit = self._deblurred.get(key)
-        if hit is not None:
-            log.info("motion deblur: reusing the result of an earlier run")
-            return hit
+            for n in range(passes, 0, -1):
+                hit = self._deblurred.get((digest, model_id, n))
+                if hit is not None:
+                    done, out = n, hit
+                    break
+        if done:
+            log.info("motion deblur: reusing %d pass%s of an earlier run", done, "es" if done > 1 else "")
+        if done == passes:
+            return out
         progress.set("loading deblur model")
         sess = self._session(model_id)
         progress.check()
-        out = Upscaler(sess, DEBLUR_OVERLAP, "removing motion blur")(rgb, progress)
-        if out.shape != rgb.shape:
-            raise ModelError("%s changed the picture size" % MODELS[model_id].label)
-        with self._lock:
-            self._deblurred[key] = out
-            while len(self._deblurred) > DEBLUR_CACHE:
-                self._deblurred.pop(next(iter(self._deblurred)))
+        for n in range(done + 1, passes + 1):
+            stage = "removing motion blur" + (" (pass %d of %d)" % (n, passes) if passes > 1 else "")
+            nxt = Upscaler(sess, DEBLUR_OVERLAP, stage)(out, progress)
+            if nxt.shape != out.shape:
+                raise ModelError("%s changed the picture size" % MODELS[model_id].label)
+            out = nxt
+            with self._lock:
+                self._deblurred[(digest, model_id, n)] = out
+                while len(self._deblurred) > DEBLUR_CACHE:
+                    self._deblurred.pop(next(iter(self._deblurred)))
         return out
 
     def __call__(self, im, opts: Options, progress=None, references: References = None):
@@ -506,7 +523,7 @@ class Restorer:
         check_size(w, h, opts)
         rgb = np.asarray(im)
         if opts.deblur:
-            rgb = self.deblur(rgb, opts.deblur, progress)
+            rgb = self.deblur(rgb, opts.deblur, progress, opts.deblur_passes)
         source = rgb             # what the reference model sees: the picture before enlarging (deblurred or not)
         if opts.model:
             progress.set("loading model")
@@ -543,9 +560,10 @@ def decode(data):
 
 
 def describe_options(opts):
-    first = "%s + " % opts.deblur if opts.deblur else ""
+    d = "%s%s" % (opts.deblur, " x%d passes" % opts.deblur_passes if opts.deblur_passes > 1 else "")
+    first = d + " + " if opts.deblur else ""
     if not opts.model and not opts.faces:
-        return "%s only" % opts.deblur
+        return "%s only" % d
     return "%s%s%s%s%s" % (first, opts.model or "faces only", " x%d" % opts.scale if opts.model else "",
                            " + faces" if opts.faces and opts.model else "",
                            " with references" if opts.references else "")
@@ -686,7 +704,8 @@ class WorkerClient:
                                       content_type="application/zip" if body is not png else "image/png")
         log.info("worker answered in %.1f s", time.perf_counter() - t)
         info = json.loads(headers.get("X-Memento-Info") or "{}")
-        if opts.deblur and (info.get("options") or {}).get("deblur") != opts.deblur:
+        echo = info.get("options") or {}
+        if opts.deblur and (echo.get("deblur"), echo.get("deblur_passes", 1)) != (opts.deblur, opts.deblur_passes):
             # a worker older than ADR 0018 ignores the parameter: its result would be without the deblur
             raise WorkerError("the worker does not know motion deblur yet: update memento on the worker")
         return body, info
