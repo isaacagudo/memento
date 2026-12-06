@@ -316,9 +316,11 @@ export function RefPicker({ picking, hash, stamp, onGo, onDone, onChosen }: Pick
           better than restored pictures, whose details may be invented.
         </p>
       )}
-      {!here && (
-        <p className="muted small">Use “+ Add” under a face of this photo to choose it.</p>
-      )}
+      <p className="muted small">
+        {here
+          ? "Any face of any photo can be chosen too: open that photo (‹ ›, ↗ or the timeline; this choice stays open) and use “+ Add” under its face."
+          : "Use “+ Add” under a face of this photo to choose it."}
+      </p>
       <h4>Suggested</h4>
       <div className="picker-ctl small">
         <select value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Photos taken within">
