@@ -78,11 +78,11 @@ MODELS = {m.id: m for m in (
               "DMDNet reference reader", "CC BY-NC-SA 4.0 (non-commercial use only)",
               note="turns each reference into what DMDNet copies from", size=44946927, recommended=False),
     ModelInfo("nafnet-reds", "deblur", "NAFNet-REDS-width64_384.onnx",
-              "90c7c5f60db6d332521b158784f80198243be09acc08123f3544c7d46264a8e5",
+              "7ef9e7efbe8c2e568d008a5d6a830f16582e071886647a0af41d9784ee8fb3ce",
               "NAFNet REDS", "MIT", 1, "removes motion blur; trained with JPEG artefacts, safest on old photos",
               size=272231370, recommended=False),
     ModelInfo("nafnet-gopro", "deblur", "NAFNet-GoPro-width64_384.onnx",
-              "b9539c71a18a52c0dea6525e3f4effaeb26e3d073025d03c2e8199308095b388",
+              "96e5861500a3ed4aa2cc6ef47d3742db55248c854756654fb7e011ae7d66b1e0",
               "NAFNet GoPro", "MIT", 1, "removes motion blur; sharper on clean photos, can sharpen JPEG blocks",
               size=272231370, recommended=False),
 )}
