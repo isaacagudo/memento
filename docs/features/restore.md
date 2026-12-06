@@ -52,8 +52,8 @@ Files (in the models folder), each checked by SHA-256 before first use:
 | `face_recognition_sface_2021dec.onnx` (37 MB) | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
 | `DMDNet_restore_512.onnx` (335 MB) | `ab358d0b9196bf3674c64ddfe12522b691c6b7ff80459d8b83cb524b31de0271` |
 | `DMDNet_references_512.onnx` (45 MB) | `45dc2c824b6f2cb47cd80536eb2e2d3de6d9e8a6a5577847cd52c2d962eecef3` |
-| `NAFNet-REDS-width64_384.onnx` (272 MB) | `7ef9e7efbe8c2e568d008a5d6a830f16582e071886647a0af41d9784ee8fb3ce` |
-| `NAFNet-GoPro-width64_384.onnx` (272 MB) | `96e5861500a3ed4aa2cc6ef47d3742db55248c854756654fb7e011ae7d66b1e0` |
+| `NAFNet-REDS-width64_384.onnx` (137 MB) | `6c49fc3b3f06b51879c9fd462d534bb9988c879dd2a29ab3635080f2d22018aa` |
+| `NAFNet-GoPro-width64_384.onnx` (137 MB) | `43d83898bfa2444bb1ec80febee4edd1060fc1cf2e57242ab32101e03e137192` |
 
 `scripts/export_restore_models.py` rebuilds the converted files from the official weights (PyTorch needed
 once, only for the conversion) and copies YuNet and SFace from OpenCV Zoo. NAFNet's weights are on Google Drive

@@ -89,7 +89,7 @@ about 420 MB) into `~/memento-models` and checks each file's SHA-256. Then start
 ~/memento-models`, or run `memento worker --listen <private ip> --provider coreml` on a faster machine (it offers the
 download itself on first start) and `memento serve --worker http://<that ip>:8766`. Restoring faces with references
 needs `memento models get dmdnet` too (380 MB, non-commercial licence); removing motion blur, `memento models get
-nafnet-reds` (272 MB, MIT). See [docs/features/restore.md](docs/features/restore.md).
+nafnet-reds` (137 MB, MIT). See [docs/features/restore.md](docs/features/restore.md).
 
 ## 🧭 How it works
 

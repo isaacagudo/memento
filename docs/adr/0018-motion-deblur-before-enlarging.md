@@ -35,9 +35,11 @@ other two.
   read (after the user's rotation), tile by tile with a 64 px overlap (long smears need more context than enlarging
   does). Faces are then found on the deblurred picture, and faces restored with references (ADR 0016) are cut from
   it. A run can deblur only, without enlarging or faces, to compare the step on its own.
-- **NAFNet REDS by default, NAFNet GoPro as an alternative** (`nafnet-reds`, `nafnet-gopro`, 272 MB each, fixed 384
+- **NAFNet REDS by default, NAFNet GoPro as an alternative** (`nafnet-reds`, `nafnet-gopro`, 137 MB each, fixed 384
   px tiles: 384 beat 256 by up to 1 dB and leaves fewer seams, because NAFNet's channel attention pools over the
-  whole tile). Restormer is left out for now: no better on the owner's photo and much slower.
+  whole tile). Weights are stored as float16 and cast back inside the graph, as for DMDNet (ADR 0016): half the
+  download, and the same PSNR to 0.01 dB on every test case above (outputs within 4e-3 of float32, on a 0–1 scale). Restormer is
+  left out for now: no better on the owner's photo and much slower.
 - **The run records its deblur model** (`res_jobs.deblur`, schema 6), like its rotation and references, and the
   worker takes it as `deblur=` on `POST /restore`. memento refuses the result of a worker that does not echo it (one
   older than this decision), instead of keeping a result made without the step.

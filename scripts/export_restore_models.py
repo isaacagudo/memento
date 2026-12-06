@@ -361,7 +361,8 @@ def test_picture(size, seed=0):
 
 
 def export_nafnet(repo, folder, out, MODELS, load_module):
-    """NAFNet width 64 (REDS and GoPro), motion deblur at the same size, fixed DEBLUR_TILE input (ADR 0018)."""
+    """NAFNet width 64 (REDS and GoPro), motion deblur at the same size, fixed DEBLUR_TILE input, weights stored as
+    float16 (ADR 0018)."""
     import numpy as np
     import onnxruntime as ort
     import torch
@@ -382,5 +383,6 @@ def export_nafnet(repo, folder, out, MODELS, load_module):
         dest = os.path.join(out, info.file)
         torch.onnx.export(net, x, dest, input_names=["input"], output_names=["output"], opset_version=17,
                           dynamo=False)
+        store_half(dest)   # half the download; the same results on the deblur tests (ADR 0018)
         got = ort.InferenceSession(dest, providers=["CPUExecutionProvider"]).run(None, {"input": x.numpy()})[0]
-        print("%-40s max diff vs PyTorch %.1e" % (info.file, float(np.abs(got - net(x).numpy()).max())))
+        print("%-40s max diff vs PyTorch %.1e (float16 weights)" % (info.file, float(np.abs(got - net(x).numpy()).max())))

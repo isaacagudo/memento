@@ -78,13 +78,13 @@ MODELS = {m.id: m for m in (
               "DMDNet reference reader", "CC BY-NC-SA 4.0 (non-commercial use only)",
               note="turns each reference into what DMDNet copies from", size=44946927, recommended=False),
     ModelInfo("nafnet-reds", "deblur", "NAFNet-REDS-width64_384.onnx",
-              "7ef9e7efbe8c2e568d008a5d6a830f16582e071886647a0af41d9784ee8fb3ce",
+              "6c49fc3b3f06b51879c9fd462d534bb9988c879dd2a29ab3635080f2d22018aa",
               "NAFNet REDS", "MIT", 1, "removes motion blur; trained with JPEG artefacts, safest on old photos",
-              size=272231370, recommended=False),
+              size=136776389, recommended=False),
     ModelInfo("nafnet-gopro", "deblur", "NAFNet-GoPro-width64_384.onnx",
-              "96e5861500a3ed4aa2cc6ef47d3742db55248c854756654fb7e011ae7d66b1e0",
+              "43d83898bfa2444bb1ec80febee4edd1060fc1cf2e57242ab32101e03e137192",
               "NAFNet GoPro", "MIT", 1, "removes motion blur; sharper on clean photos, can sharpen JPEG blocks",
-              size=272231370, recommended=False),
+              size=136776389, recommended=False),
 )}
 
 FACE_MODEL, DETECTOR, RECOGNIZER = "codeformer", "yunet", "sface"
