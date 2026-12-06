@@ -1,7 +1,8 @@
 # Photo restoration
 
 Milestone: M7 (optional extra, independent of M2–M6). Decisions: [ADR 0013](../adr/0013-on-demand-restoration-on-the-model-worker.md),
-[ADR 0018](../adr/0018-motion-deblur-before-enlarging.md) (motion deblur).
+[ADR 0018](../adr/0018-motion-deblur-before-enlarging.md) (motion deblur), [ADR 0019](../adr/0019-weak-photo-flags-from-clip-scores.md)
+(deblur ticked for blurry photos).
 
 Old, small and noisy photos can be enlarged and their faces restored with local models, one photo at a time, from
 the viewer; photos shaken during a long exposure can have the smear removed first. Each result is a new picture kept by memento; the original is never changed.
@@ -58,6 +59,9 @@ Files (in the models folder), each checked by SHA-256 before first use:
 `scripts/export_restore_models.py` rebuilds the converted files from the official weights (PyTorch needed
 once, only for the conversion) and copies YuNet and SFace from OpenCV Zoo. NAFNet's weights are on Google Drive
 only: download its two `.pth` files by hand and pass their folder with `--nafnet`. A missing file only hides its model.
+
+The "Correct motion blur first" tick is off by default, and on for a photo that photo analysis flags blurry (or
+that the user marked blurry): see [vision.md](vision.md).
 
 ## How it works
 
@@ -149,6 +153,6 @@ does not), or with references a zip of the picture, the references and their poi
 ## Not in this feature
 
 - Curved hand shake: none of the deblur models tried recovers it; JPEG artifact removal did not help either.
-- Suggesting the deblur step on smeared photos (from photo analysis, M6), and Restormer, which CoreML runs slowly.
+- Restormer, which CoreML runs slowly.
 - Diffusion-based restoration (SUPIR and similar): far slower and invents more; to be tested separately.
 - Using a restored copy in the export: decided with the export (M3).

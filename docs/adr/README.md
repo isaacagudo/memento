@@ -22,7 +22,8 @@ changes; a new record supersedes it and the old one's status points to the new o
 | [0014](0014-rotation-stored-as-a-decision.md) | Rotation chosen in the viewer, stored as a decision and drawn everywhere | Accepted |
 | [0015](0015-faces-and-references-for-restoration.md) | Faces found on request, and references chosen by the user for each important face | Accepted |
 | [0016](0016-faces-restored-with-their-references.md) | Faces restored with the references the user chose, by DMDNet on the worker | Accepted |
-| [0018](0018-motion-deblur-before-enlarging.md) | Motion deblur as an optional first step of a restoration run | Accepted |
+| [0018](0018-motion-deblur-before-enlarging.md) | Motion deblur as an optional first step of a restoration run | Accepted, amended by 0019 |
+| [0019](0019-weak-photo-flags-from-clip-scores.md) | Weak-photo flags from CLIP scores, with the user's marks, and the deblur step suggested for blurry photos | Accepted |
 
 
 Decisions about the media index and non-personal images live in

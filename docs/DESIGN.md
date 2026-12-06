@@ -59,6 +59,7 @@ every decision is attached to the asset.
 | Duplicate group | Assets that are the same picture resized or recompressed, with the chosen best version ([ADR 0011](adr/0011-near-duplicates-from-dhash.md)); identical files are already one asset | memento `dup_groups`, `dup_members` (cache), `dup_decisions` (the user's choices) |
 | Place | A named location (bookmark), reusable for geotagging | memento `places` |
 | Export | A run that wrote the clean library, with what went where | memento `exports` |
+| Photo analysis | Per photo: a CLIP embedding, its scores against the labels, and the user's yes / no for each weak-photo flag ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)) | memento `vis_embeddings`, `vis_text`, `vis_scores` (derived), `vis_marks` (the user's answers) |
 | Catalog cache | Per asset: timeline date, camera, flags and source machines, rebuilt from the inventory | memento `cat_*` ([ADR 0009](adr/0009-catalog-cache-and-local-server.md)) |
 
 memento keeps its tables in `memento.db` and attaches archivero's database read-only (SQLite `ATTACH ... mode=ro`).
@@ -97,6 +98,7 @@ memento serve                         # start the local server and open the brow
 memento duplicates [--radius N]       # near-duplicate counts, numbers only, to tune the thresholds (M2)
 memento serve --worker http://<mac>:8766   # restoration on a model worker (M7)
 memento worker --models <folder> --listen <ip> --provider coreml   # on the faster machine (M7)
+memento analyze --worker http://<mac>:8766   # CLIP scores of every photo, numbers only (M6)
 memento export --to /volume1/homes/isaac/Photos [--dry-run]
 memento undo <batch>                  # also available in the UI
 ```
@@ -117,11 +119,13 @@ finished one), `/api/restorations/<id>/stop` (`POST`), and the `restored` queue.
 `/suggestions` (`GET`), `/scan-nearby` (`POST`) and `/crop` (`GET`) ([ADR 0015](adr/0015-faces-and-references-for-restoration.md));
 restoring with them adds `references` to a run and `/api/restorations/<id>/faces/<face>` (`GET`)
 ([ADR 0016](adr/0016-faces-restored-with-their-references.md)); motion deblur adds `deblur` to a run
-([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)).
+([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)). Photo analysis adds `vision` to `/api/summary` and
+`/api/assets/<hash>`, `PUT /api/assets/<hash>/vision/<flag>` (`{"value": true | false | null}`) and the `blurry`,
+`bad_quality` and `dim_indoors` queues ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
-near duplicates, previews, raw tags, restoration runs and faces, `restore/` with the restoration models, engine,
-face analysis and worker,
+near duplicates, previews, raw tags, restoration runs, faces and photo analysis, `restore/` with the models,
+engine, face analysis and worker, `vision/` with CLIP, its labels and what travels to the worker,
 `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
 `memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
 tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.py`, the restoration models), `docs/`.
@@ -171,9 +175,11 @@ before any fix is possible.
 5. **M4 — Places:** events and scenes, geotagging from siblings, GPX import, map view, time zones from location;
    the plugin interface and the first location services, with face blurring.
 6. **M5 — Polish:** desktop wrapper (pywebview), Windows support, translations.
-7. **M6 — Photo analysis** (optional extra, independent of M2–M5): weak-photo queue, subject filters and similar
+7. **M6 — Photo analysis** (optional extra, independent of M2–M5): weak-photo queues, subject filters and similar
    pictures from CLIP embeddings, with an optional model worker on a faster machine
-   ([features/vision.md](features/vision.md), [ADR 0012](adr/0012-local-photo-analysis-with-clip.md)).
+   ([features/vision.md](features/vision.md), [ADR 0012](adr/0012-local-photo-analysis-with-clip.md)). First part
+   done: `memento analyze`, the *Blurry*, *Bad quality* and *Dim indoors* queues with the user's marks, and motion
+   deblur ticked for blurry photos ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)).
 8. **M7 — Photo restoration** (optional extra, independent of M2–M6): from the viewer, enlarge a photo with a choice
    of models and restore its faces, optionally removing motion blur first
    ([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)), on the model worker or locally; results are compared side by side and kept as

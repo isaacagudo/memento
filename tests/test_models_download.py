@@ -18,6 +18,7 @@ def mirror(tmp_path, monkeypatch):
     fake = {}
     for m in models.MODELS.values():
         data = ("fake %s" % m.id).encode() * 100
+        (src / m.file).parent.mkdir(parents=True, exist_ok=True)
         (src / m.file).write_bytes(data)
         fake[m.id] = models.ModelInfo(**dict(m.__dict__, sha256=hashlib.sha256(data).hexdigest(), size=len(data)))
     monkeypatch.setattr(models, "MODELS", fake)
@@ -31,6 +32,17 @@ def test_sources():
     assert models.MODELS["sface"].source().startswith(models.OPENCV_ZOO)
     assert all(m.size > 0 for m in models.MODELS.values())
     assert {m.id for m in models.MODELS.values() if m.recommended} == {"general-x4v3", "codeformer", "yunet", "sface"}
+
+
+def test_clip_files_land_in_their_folder(mirror):
+    """CLIP comes as three files in a model folder (Immich's layout); asking for the image encoder brings all."""
+    _, dest = mirror
+    assert models.MODELS["clip-b32"].source().endswith("/ViT-B-32__openai/visual/model.onnx")
+    assert download.get(["clip-b32"], str(dest), out=io.StringIO()) == []
+    for i in ("clip-b32", "clip-b32-text", "clip-b32-tokenizer"):
+        assert (dest / models.MODELS[i].file).is_file()
+        assert models.ModelDir(str(dest)).path(i)
+    assert sorted(os.listdir(dest / "ViT-B-32__openai")) == ["textual", "visual"]
 
 
 def test_get_checks_and_skips(mirror, capsys):

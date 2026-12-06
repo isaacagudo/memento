@@ -432,6 +432,7 @@ class Restorer:
         self._sessions = {}
         self._lock = threading.Lock()
         self._analyzer = None
+        self._clip = None
         self._deblurred = {}    # (picture digest, model, passes) -> deblurred picture, the latest DEBLUR_CACHE
 
     def analyzer(self):
@@ -441,6 +442,14 @@ class Restorer:
                 from .faces import FaceAnalyzer
                 self._analyzer = FaceAnalyzer(self.models.path(DETECTOR), self.models.path(RECOGNIZER))
             return self._analyzer
+
+    def clip(self):
+        """The CLIP encoders for photo analysis (ADR 0012), created on first use."""
+        with self._lock:
+            if self._clip is None:
+                from ..vision.clip import Clip
+                self._clip = Clip(self.models, self.backend)
+            return self._clip
 
     def _session(self, model_id):
         with self._lock:
@@ -576,6 +585,7 @@ class LocalRunner:
     def __init__(self, restorer, where="this computer"):
         self.restorer, self.where = restorer, where
         self._busy = threading.Lock()
+        self._clip_busy = threading.Lock()
         self.current = None
 
     def describe(self):
@@ -602,6 +612,20 @@ class LocalRunner:
         log.debug("faces: %d in a %dx%d picture, %.2f s", len(out["faces"]), out["width"], out["height"],
                   time.perf_counter() - t)
         return out
+
+    def embed(self, blobs):
+        """CLIP embeddings of pictures (photo analysis, ADR 0012): (unit vectors, [None or error] per picture).
+        Not queued behind a restoration: a batch of thumbnails takes well under a second on a GPU."""
+        with self._clip_busy:
+            t = time.perf_counter()
+            vecs, errors = self.restorer.clip().images(blobs)
+            log.debug("embed: %d pictures, %.2f s", len(blobs), time.perf_counter() - t)
+            return vecs, errors
+
+    def embed_text(self, prompts):
+        """CLIP embeddings of the labels' prompts (unit vectors)."""
+        with self._clip_busy:
+            return self.restorer.clip().texts(prompts)
 
     def run(self, png, opts: Options, references: References = None):
         with self._busy:
@@ -660,6 +684,8 @@ class WorkerClient:
                 detail = err.reason
             if err.code == 409 and path == "/restore":
                 raise Cancelled(detail)
+            if err.code == 404 and path.startswith("/embed"):
+                raise WorkerError("the worker does not know photo analysis yet: update memento on the worker")
             raise WorkerError("worker: %s" % detail)
         except (urllib.error.URLError, OSError) as err:
             raise WorkerError("cannot reach the worker at %s (%s)" % (self.url, getattr(err, "reason", err)))
@@ -695,6 +721,20 @@ class WorkerClient:
     def faces(self, data):
         body, _ = self._request("/faces", data=data, timeout=120)
         return json.loads(body)
+
+    def embed(self, blobs):
+        from ..vision.wire import pack_pictures, unpack_vectors
+
+        body, _ = self._request("/embed", data=pack_pictures(blobs), timeout=300, content_type="application/zip")
+        out = json.loads(body)
+        return unpack_vectors(out), out.get("errors") or [None] * len(blobs)
+
+    def embed_text(self, prompts):
+        from ..vision.wire import unpack_vectors
+
+        body, _ = self._request("/embed-text", data=json.dumps({"prompts": list(prompts)}).encode(), timeout=300,
+                                content_type="application/json")
+        return unpack_vectors(json.loads(body))
 
     def run(self, png, opts: Options, references: References = None):
         t = time.perf_counter()

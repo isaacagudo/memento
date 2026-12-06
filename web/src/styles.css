@@ -166,6 +166,14 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
 .rotate { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 .rotate > span { margin-right: auto; }
 .rotate button:not(.link) { min-width: 34px; font-size: 16px; }
+.vision { margin-top: 10px; }
+.vision > p { margin: 0 0 4px; }
+.vision .weak { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px; }
+.vision .weak.on { background: var(--warn-soft); }
+.vision .weak > span:first-child { margin-right: auto; }
+.vision .marks { display: flex; gap: 4px; }
+.vision .marks button { font-size: 12px; padding: 1px 8px; }
+.vision .marks button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
 .restore { margin-top: 14px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
 .restore summary { cursor: pointer; color: var(--accent); font-weight: 600; }
 .restore-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 8px 0; }

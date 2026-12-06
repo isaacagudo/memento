@@ -101,6 +101,13 @@ export const QUEUE_LABELS: Record<string, [string, string]> = {
   near_duplicates: ["Near duplicates", "Photos with a resized or recompressed version of the same picture elsewhere"],
 };
 
+// Weak photos (ADR 0019): queue label, tooltip, and the viewer's question.
+export const WEAK_LABELS: Record<string, [string, string, string]> = {
+  blurry: ["Blurry", "CLIP rates the photo blurry (camera shake or missed focus), or you marked it so", "Blurry?"],
+  bad_quality: ["Bad quality", "CLIP rates the photo low quality: noise, heavy compression, a poor shot", "Bad quality?"],
+  dim_indoors: ["Dim indoors", "CLIP sees a dimly lit indoor photo", "Dim indoors?"],
+};
+
 export function megapixels(w: number | null, h: number | null): string {
   if (!w || !h) return "";
   const mp = (w * h) / 1e6;

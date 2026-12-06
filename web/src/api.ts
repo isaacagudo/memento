@@ -38,6 +38,7 @@ export interface Summary {
   root: string | null;
   version: string;
   exiftool: string | null;
+  vision: VisionSummary;
 }
 
 export type Queue =
@@ -48,7 +49,29 @@ export type Queue =
   | "no_location"
   | "unreadable"
   | "near_duplicates"
-  | "restored";
+  | "restored"
+  | WeakFlag;
+
+// Weak photos found by photo analysis with CLIP (ADR 0012, ADR 0019).
+export type WeakFlag = "blurry" | "bad_quality" | "dim_indoors";
+
+export interface VisionSummary {
+  analyzed: number;
+  failed: number;
+  model: string | null;
+  threshold: number;
+}
+
+export interface VisionInfo {
+  analyzed: boolean;
+  error: string | null;
+  scores: Record<WeakFlag | "motion", number>; // 0-1; motion: share of camera shake against missed focus
+  flags: WeakFlag[]; // over the threshold, or marked yes by the user (a "no" mark wins)
+  marks: Partial<Record<WeakFlag, boolean>>;
+  threshold: number;
+  subject: { label: string; score: number } | null;
+  suggest_deblur: boolean; // the Restore panel ticks "Correct motion blur first"
+}
 
 export interface Days {
   days: [string, number, number][]; // day, count, suspicious
@@ -79,6 +102,7 @@ export interface AssetDetail {
   rotation: number;
   instances: Instance[];
   duplicates: Membership;
+  vision: VisionInfo | null; // null: not analysed
   prev: string | null;
   next: string | null;
 }
@@ -412,6 +436,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ turns }),
     }).then((r) => r.rotation),
+  markVision: (h: string, flag: WeakFlag, value: boolean | null) =>
+    get<{ vision: VisionInfo }>(`/api/assets/${h}/vision/${flag}`, undefined, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ value }),
+    }).then((r) => r.vision),
   stopRestoration: (id: number) =>
     get<{ progress: RestoreProgress }>(`/api/restorations/${id}/stop`, undefined, { method: "POST" }),
   deleteRestoration: (id: number) => get<{ deleted: number }>(`/api/restorations/${id}`, undefined, { method: "DELETE" }),

@@ -64,6 +64,9 @@ Not in M1: selections, batches and every view that changes something.
 - **Restored photos** ([restore.md](restore.md)). A "✦ n" badge on the timeline marks photos with finished
   restorations, and the "✦ Restored" filter (filter bar, or "Your work → Restored" in the sidebar) shows only them.
   The **Restorations** tab lists the runs of every photo: pending ones in run order, then the latest finished.
+- **Weak photos** ([vision.md](vision.md), M6). Once `memento analyze` has run, the sidebar shows the *Blurry*,
+  *Bad quality* and *Dim indoors* queues. The viewer shows the photo's scores with **Yes / No** buttons for each
+  flag, and for a blurry photo opens the Restore panel with "Correct motion blur first" ticked.
 
 Selections work everywhere: click, shift-click a range, or lasso a day or an event on the timeline. Every action on a
 selection becomes one batch that can be undone from a history panel.

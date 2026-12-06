@@ -10,8 +10,9 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 6                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
-                                   # 5: references used by a restoration run; 6: motion deblur of a run)
+SCHEMA_VERSION = 7                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
+                                   # 5: references used by a restoration run; 6: motion deblur of a run;
+                                   # 7: photo analysis with CLIP)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -168,6 +169,38 @@ CREATE TABLE IF NOT EXISTS face_refs (
     ref      INTEGER NOT NULL,
     added_at REAL,
     PRIMARY KEY (face, ref)
+);
+
+-- Photo analysis (engines/vision.py, ADR 0012, ADR 0019). Embeddings and the prompts' embeddings take time to
+-- compute and are kept; vis_scores is derived from them and the labels (vision/labels.py) and computed again when
+-- the labels change; vis_marks are the user's own answers ("blurry: yes / no"), kept like every decision.
+CREATE TABLE IF NOT EXISTS vis_embeddings (
+    hash   TEXT NOT NULL,
+    model  TEXT NOT NULL,          -- e.g. ViT-B-32__openai
+    vec    BLOB,                   -- float16 unit vector of the 320 px thumbnail; NULL: it could not be read
+    error  TEXT,
+    at     REAL,
+    PRIMARY KEY (hash, model)
+);
+CREATE TABLE IF NOT EXISTS vis_text (
+    model  TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    vec    BLOB NOT NULL,          -- float32 unit vector
+    PRIMARY KEY (model, prompt)
+);
+CREATE TABLE IF NOT EXISTS vis_scores (
+    hash   TEXT NOT NULL,
+    label  TEXT NOT NULL,          -- 'group.class', e.g. sharpness.blurry
+    score  REAL NOT NULL,          -- share of the class in its group (0-1); below 0.01 not stored
+    PRIMARY KEY (hash, label)
+);
+CREATE INDEX IF NOT EXISTS idx_vis_scores_label ON vis_scores(label, score);
+CREATE TABLE IF NOT EXISTS vis_marks (
+    hash       TEXT NOT NULL,
+    label      TEXT NOT NULL,      -- a flag: blurry, bad_quality, dim_indoors
+    value      INTEGER NOT NULL,   -- 1: yes, 0: no (wins over the score)
+    decided_at REAL,
+    PRIMARY KEY (hash, label)
 );
 """
 

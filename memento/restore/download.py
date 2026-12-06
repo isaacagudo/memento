@@ -1,6 +1,6 @@
-"""``memento models``: list the restoration models in a folder and download the missing ones.
+"""``memento models``: list the models in a folder (restoration and photo analysis) and download the missing ones.
 
-Each file comes from its source in models.py (the memento release, or OpenCV Zoo), is written as ``<file>.part``
+Each file comes from its source in models.py (the memento release, OpenCV Zoo, or Immich's CLIP export), is written as ``<file>.part``
 and only takes its name once its SHA-256 matches the one memento records, so a cut or altered download is never
 used. Files already present and correct are left alone.
 """
@@ -39,7 +39,7 @@ def describe(folder, out=sys.stdout):
     st = state(folder)
     print("Models in %s:" % os.path.abspath(os.path.expanduser(folder)), file=out)
     for i, m in enumerate(MODELS.values(), 1):
-        print("  %d. %-14s %-9s %8s  %s%s  [%s]" % (i, m.id, st[m.id], mb(m.size), m.label,
+        print("  %d. %-18s %-9s %8s  %s%s  [%s]" % (i, m.id, st[m.id], mb(m.size), m.label,
                                                    " (recommended)" if m.recommended else "", m.licence), file=out)
     return st
 
@@ -71,8 +71,8 @@ def fetch(model_id, folder, out=sys.stdout, opener=urllib.request.urlopen):
     """Download one model into folder, checked by SHA-256. Returns False when it was already there."""
     m = MODELS[model_id]
     folder = os.path.abspath(os.path.expanduser(folder))
-    os.makedirs(folder, exist_ok=True)
     dest = os.path.join(folder, m.file)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
     if os.path.isfile(dest) and sha256_file(dest) == m.sha256:
         print("  %s: already there" % m.id, file=out)
         return False

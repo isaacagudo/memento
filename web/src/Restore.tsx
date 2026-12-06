@@ -69,9 +69,10 @@ interface PanelProps {
   onSelect: (j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) => void;
   onCount: (done: number) => void; // finished runs, for the mark on the timeline
   refFaces: number; // faces of this photo with references chosen (ADR 0016)
+  suggestDeblur?: boolean; // photo analysis finds it blurry: motion deblur ticked by default (ADR 0019)
 }
 
-export function RestorePanel({ hash, width, height, selected, onSelect, onCount, refFaces }: PanelProps) {
+export function RestorePanel({ hash, width, height, selected, onSelect, onCount, refFaces, suggestDeblur = false }: PanelProps) {
   const [status, setStatus] = useState<RestoreStatus | null>(null);
   const [jobs, setJobs] = useState<RestoreJob[]>([]);
   const [error, setError] = useState("");
@@ -79,7 +80,8 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
   const [scale, setScale] = useState(2);
   const [faces, setFaces] = useState(false);
   const [useRefs, setUseRefs] = useState(true);
-  const [deblurOn, setDeblurOn] = useState(false); // off by default: on sharp photos it can add halos (ADR 0018)
+  // off by default: on sharp photos it can add halos (ADR 0018); on for photos CLIP finds blurry (ADR 0019)
+  const [deblurOn, setDeblurOn] = useState(suggestDeblur);
   const [deblur, setDeblur] = useState("nafnet-reds");
   const [passes, setPasses] = useState(1); // a second pass can sharpen more; judge it on the photo
   const [busy, setBusy] = useState(false);
@@ -88,6 +90,8 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
   useEffect(() => {
     restoreStatus().then(setStatus, (e) => setError(String(e)));
   }, []);
+
+  useEffect(() => setDeblurOn(suggestDeblur), [hash, suggestDeblur]);
 
   useEffect(() => {
     let live = true;
@@ -184,7 +188,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
   };
 
   return (
-    <details className="restore" open={jobs.length > 0 || undefined}>
+    <details className="restore" open={jobs.length > 0 || suggestDeblur || undefined}>
       <summary>Restore{jobs.length ? ` (${jobs.length})` : ""}</summary>
       {!status && !error && <p className="muted small">Checking…</p>}
       {status && !status.available && <p className="muted small">Restoration is off: {status.reason}</p>}
