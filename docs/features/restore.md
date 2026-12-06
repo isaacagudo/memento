@@ -9,7 +9,7 @@ the viewer; photos shaken during a long exposure can have the smear removed firs
 ## What the user gets
 
 - A **Restore** panel in the viewer of every photo: "correct motion blur first" (off by default, with the model:
-  NAFNet REDS or GoPro), a super-resolution model or "no enlarging", the final size (same, x2 or x4, showing the
+  NAFNet REDS or GoPro, and 1 to 3 passes), a super-resolution model or "no enlarging", the final size (same, x2 or x4, showing the
   pixels), and "restore faces", optionally "with the references you chose" for the faces that have
   them ([faces.md](faces.md), [ADR 0016](../adr/0016-faces-restored-with-their-references.md)).
 - The list of runs of that photo: model, size, time, faces found, where it ran, or the error. While a run is in
@@ -61,13 +61,14 @@ only: download its two `.pth` files by hand and pass their folder with `--nafnet
 
 ## How it works
 
-1. The viewer posts `{model, scale, faces, references, deblur}`; memento records a queued run in `res_jobs`, with
+1. The viewer posts `{model, scale, faces, references, deblur, deblur_passes}`; memento records a queued run in `res_jobs`, with
    the references chosen at that moment when `references` is on.
 2. One background thread takes runs in order. It reads a copy of the picture (a file on disk, or an archive member
    streamed in memory), decodes it upright (RAW files give their largest embedded JPEG) and sends it as PNG to the
    runner.
 3. With `deblur`, the runner first removes motion blur at the original size, tile by tile (384 px tiles, 64 px
-   overlap), and keeps the result in memory for the next runs on the same picture (the latest 4). Then it
+   overlap), `deblur_passes` times (each pass on the previous result), and keeps each pass in memory for the next
+   runs on the same picture (the latest 6). Then it
    enlarges with the model tile by tile (tiles overlap by 32 px; each drops its outer half-overlap and
    blends the rest, so there are no seams), resizes to the chosen size (x4 then halve for x2, which also looks more
    natural), then restores faces: YuNet finds them, each is aligned to a 512 px crop, restored, and pasted back
@@ -86,7 +87,7 @@ start when it is back; memento asks again every 10 s. A run cut short because th
 
 | Table (memento.db) | Holds |
 | --- | --- |
-| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation, refs, deblur)` | One row per run (`refs`: `{face: [references]}` when restored with references; `deblur`: the motion-deblur model, or NULL) |
+| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation, refs, deblur, deblur_passes)` | One row per run (`refs`: `{face: [references]}` when restored with references; `deblur`: the motion-deblur model, or NULL, and its passes) |
 
 ## Where the models run
 
@@ -140,7 +141,7 @@ Copy `~/.config/memento/worker-token` from the worker machine to the same path o
 `GET /api/restorations/<id>/image[?v=<created ms>][&download=true]` (cached by the browser only with `v`, because
 run ids start again in every memento.db), `DELETE /api/restorations/<id>` (cancels a queued run or
 deletes a finished one), `POST /api/restorations/<id>/stop`, and `only=restored` on the timeline lists. The worker:
-`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=&references=&deblur=` with the PNG
+`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=&references=&deblur=&deblur_passes=` with the PNG
 as the body (the answer's `X-Memento-Info` echoes the options; memento refuses a deblurred run from a worker that
 does not), or with references a zip of the picture, the references and their points (409 when stopped), all with
 `Authorization: Bearer <token>`.

@@ -38,13 +38,19 @@ other two.
 - **NAFNet REDS by default, NAFNet GoPro as an alternative** (`nafnet-reds`, `nafnet-gopro`, 137 MB each, fixed 384
   px tiles: 384 beat 256 by up to 1 dB and leaves fewer seams, because NAFNet's channel attention pools over the
   whole tile). Weights are stored as float16 and cast back inside the graph, as for DMDNet (ADR 0016): half the
-  download, and the same PSNR to 0.01 dB on every test case above (outputs within 4e-3 of float32, on a 0–1 scale). Restormer is
-  left out for now: no better on the owner's photo and much slower.
-- **The run records its deblur model** (`res_jobs.deblur`, schema 6), like its rotation and references, and the
-  worker takes it as `deblur=` on `POST /restore`. memento refuses the result of a worker that does not echo it (one
-  older than this decision), instead of keeping a result made without the step.
-- **The worker keeps the latest deblurred pictures in memory** (4), keyed by the picture and the model, so a second
-  run on the same photo that changes only the enlarging or the faces does not deblur again. Nothing is written.
+  download, and the same PSNR to 0.01 dB on every test case above (outputs within 4e-3 of float32, on a 0–1
+  scale). Restormer is left out for now: no better on the owner's photo and much slower.
+- **One to three passes**, one by default: each pass runs the model again on the previous result. On the owner's
+  photo a second pass looked a little sharper and a third added little. On the synthetic test the mean PSNR gain
+  of NAFNet REDS was +0.9 dB after one pass, +0.2 dB after two and -0.3 dB after three (later passes sharpen beyond
+  the original), so more passes are a choice to judge on the photo, not a default.
+- **The run records its deblur model and passes** (`res_jobs.deblur`, `res_jobs.deblur_passes`, schema 6), like
+  its rotation and references, and the worker takes them as `deblur=` and `deblur_passes=` on `POST /restore`.
+  memento refuses the result of a worker that does not echo them (one older than this decision), instead of keeping
+  a result made without the step.
+- **The worker keeps the latest deblurred pictures in memory** (6, one per pass), keyed by the picture, the model
+  and the pass, so a second run on the same photo that changes only the enlarging or the faces does not deblur
+  again, and asking for one more pass runs only that pass. Nothing is written.
 - **Limits:** up to 16 MP for the step (about a minute on the Mac); the enlarging limit of 2.5 MP still applies when
   the run also enlarges.
 - **Optional downloads** (`memento models get nafnet-reds`), not in the recommended set, published with the other
