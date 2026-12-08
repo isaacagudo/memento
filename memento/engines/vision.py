@@ -76,14 +76,16 @@ def embed(con, runner, batch=64, limit=0, everything=False, retry=False, log=pri
         bad = sum(1 for r in out if r[2] is None)
         failed += bad
         done += len(out) - bad
-        pct = int(100 * (start + len(part)) / len(todo))
+        n = start + len(part)
+        if start == 0:
+            t1 = time.time()   # the first batch also loads the model (CoreML compiles it once): not in the estimate
+        pct = int(100 * n / len(todo))
         if pct // 10 != shown // 10:
             shown = pct
-            el = time.time() - t0
-            log("  %d/%d (%d%%), %.0f s%s" % (start + len(part), len(todo), pct, el,
-                                             ", about %.0f s left" % (el / (start + len(part)) *
-                                                                      (len(todo) - start - len(part)))
-                                             if start + len(part) < len(todo) else ""))
+            left = ""
+            if n < len(todo) and n > len(part):
+                left = ", about %.0f s left" % ((time.time() - t1) / (n - len(todo[:batch])) * (len(todo) - n))
+            log("  %d/%d (%d%%), %.0f s%s" % (n, len(todo), pct, time.time() - t0, left))
     return {"done": done, "failed": failed, "seconds": round(time.time() - t0, 1)}
 
 
