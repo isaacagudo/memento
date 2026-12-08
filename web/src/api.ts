@@ -39,6 +39,7 @@ export interface Summary {
   version: string;
   exiftool: string | null;
   vision: VisionSummary;
+  autorotate: AutoRotateSummary;
 }
 
 export type Queue =
@@ -50,6 +51,8 @@ export type Queue =
   | "unreadable"
   | "near_duplicates"
   | "restored"
+  | "turned_by_faces"
+  | "check_rotation"
   | WeakFlag;
 
 // Weak photos found by photo analysis with CLIP (ADR 0012, ADR 0019).
@@ -103,8 +106,55 @@ export interface AssetDetail {
   instances: Instance[];
   duplicates: Membership;
   vision: VisionInfo | null; // null: not analysed
+  autorotate: AutoRotateInfo | null; // null: automatic rotation never looked at it
   prev: string | null;
   next: string | null;
+}
+
+// Automatic rotation from faces (ADR 0021).
+export type AutoRotateState =
+  | "applied" // turned automatically: can be undone
+  | "check" // the faces disagree: turns is a suggestion
+  | "upright"
+  | "none"
+  | "rejected"
+  | "undone"
+  | "accepted"
+  | "user"
+  | "error";
+
+export interface AutoRotateInfo {
+  state: AutoRotateState;
+  turns: number;
+  prev: number;
+  run: number | null;
+  at: number | null;
+}
+
+export interface AutoRotateRun {
+  id: number;
+  started: number;
+  finished: number | null;
+  looked: number;
+  turned: number;
+  to_check: number;
+  still_turned: number;
+  undone: number | null;
+  params: { all_cameras?: boolean; again?: boolean; suggest_only?: boolean };
+}
+
+export interface AutoRotateSummary {
+  states: Partial<Record<AutoRotateState, number>>;
+  looked: number;
+  runs: AutoRotateRun[];
+}
+
+export interface AutoRotateStatus extends AutoRotateSummary {
+  available: boolean;
+  reason: string | null;
+  running: boolean;
+  progress: { done: number; total: number } | null;
+  last: { run?: number; looked?: number; turned?: number; to_check?: number; error?: string } | null;
 }
 
 export interface Membership {
@@ -436,6 +486,21 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ turns }),
     }).then((r) => r.rotation),
+  autorotate: (h: string, action: "undo" | "accept") =>
+    get<{ rotation: number; autorotate: AutoRotateInfo }>(`/api/assets/${h}/autorotate`, undefined, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    }),
+  autorotateStatus: () => get<AutoRotateStatus>("/api/autorotate"),
+  autorotateStart: (opts: { all_cameras?: boolean; again?: boolean; suggest_only?: boolean }) =>
+    get<AutoRotateStatus>("/api/autorotate", undefined, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(opts),
+    }),
+  autorotateUndoRun: (id: number) =>
+    get<{ undone: number }>(`/api/autorotate/runs/${id}/undo`, undefined, { method: "POST" }),
   markVision: (h: string, flag: WeakFlag, value: boolean | null) =>
     get<{ vision: VisionInfo }>(`/api/assets/${h}/vision/${flag}`, undefined, {
       method: "PUT",

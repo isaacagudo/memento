@@ -334,3 +334,9 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
 .pickbar img { width: 40px; height: 40px; border-radius: 6px; }
 .match.best-guess { color: #b07d10; }
 .person { margin-top: 8px; }
+
+/* Automatic rotation from faces (ADR 0021) */
+.autorotate { margin: 0 4px 8px; }
+.autorotate > button { width: 100%; text-align: left; }
+.autorotate details { margin-top: 4px; }
+.autorotate details label { display: block; margin: 4px 0; }

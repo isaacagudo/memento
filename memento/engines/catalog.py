@@ -15,7 +15,7 @@ from datetime import datetime
 
 from ..db import get_meta, open_inventory, set_meta
 from ..vision import labels as vision_labels
-from . import duplicates, rotations
+from . import autorotate, duplicates, rotations
 
 PLACEHOLDER_DAYS = ("01-01",)  # a content date on 1 January at midnight is usually an unset clock
 
@@ -252,6 +252,8 @@ QUEUES = {
     "restored": "EXISTS (SELECT 1 FROM main.res_jobs j WHERE j.hash = a.hash AND j.status = 'done')",
     # weak photos found by photo analysis (ADR 0012, ADR 0019): a CLIP score over the threshold, or the user's mark
     **{flag: vision_labels.flag_sql(flag) for flag in vision_labels.FLAGS},
+    # photos turned by their faces, and those whose faces disagree (ADR 0021)
+    **autorotate.QUEUE_SQL,
 }
 # Versions of a near-duplicate group other than the one kept (ADR 0011).
 OTHER_VERSION = "EXISTS (SELECT 1 FROM main.dup_members d WHERE d.hash = a.hash AND d.best = 0)"

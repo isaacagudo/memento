@@ -433,6 +433,7 @@ class Restorer:
         self._lock = threading.Lock()
         self._analyzer = None
         self._clip = None
+        self._orienter = None
         self._deblurred = {}    # (picture digest, model, passes) -> deblurred picture, the latest DEBLUR_CACHE
 
     def analyzer(self):
@@ -442,6 +443,14 @@ class Restorer:
                 from .faces import FaceAnalyzer
                 self._analyzer = FaceAnalyzer(self.models.path(DETECTOR), self.models.path(RECOGNIZER))
             return self._analyzer
+
+    def orienter(self):
+        """Which way up a picture goes, from its faces (ADR 0021): YuNet only, created on first use."""
+        with self._lock:
+            if self._orienter is None:
+                from .faces import Orienter
+                self._orienter = Orienter(self.models.path(DETECTOR))
+            return self._orienter
 
     def clip(self):
         """The CLIP encoders for photo analysis (ADR 0012), created on first use."""
@@ -613,6 +622,22 @@ class LocalRunner:
                   time.perf_counter() - t)
         return out
 
+    def orient(self, blobs):
+        """Which way up each picture goes, from its faces (ADR 0021): ([[vote, faces] x 4] or None per picture,
+        [None or error] per picture). Thumbnails only: a few milliseconds each, on the CPU."""
+        orienter = self.restorer.orienter()
+        t = time.perf_counter()
+        votes, errors = [], []
+        for data in blobs:
+            try:
+                votes.append(orienter(data)["votes"])
+                errors.append(None)
+            except ValueError as err:
+                votes.append(None)
+                errors.append(str(err))
+        log.debug("orient: %d pictures, %.2f s", len(blobs), time.perf_counter() - t)
+        return votes, errors
+
     def embed(self, blobs):
         """CLIP embeddings of pictures (photo analysis, ADR 0012): (unit vectors, [None or error] per picture).
         Not queued behind a restoration: a batch of thumbnails takes well under a second on a GPU."""
@@ -686,6 +711,8 @@ class WorkerClient:
                 raise Cancelled(detail)
             if err.code == 404 and path.startswith("/embed"):
                 raise WorkerError("the worker does not know photo analysis yet: update memento on the worker")
+            if err.code == 404 and path == "/orient":
+                raise WorkerError("the worker does not know automatic rotation yet: update memento on the worker")
             raise WorkerError("worker: %s" % detail)
         except (urllib.error.URLError, OSError) as err:
             raise WorkerError("cannot reach the worker at %s (%s)" % (self.url, getattr(err, "reason", err)))
@@ -721,6 +748,13 @@ class WorkerClient:
     def faces(self, data):
         body, _ = self._request("/faces", data=data, timeout=120)
         return json.loads(body)
+
+    def orient(self, blobs):
+        from ..vision.wire import pack_pictures
+
+        body, _ = self._request("/orient", data=pack_pictures(blobs), timeout=300, content_type="application/zip")
+        out = json.loads(body)
+        return out["votes"], out.get("errors") or [None] * len(blobs)
 
     def embed(self, blobs):
         from ..vision.wire import pack_pictures, unpack_vectors

@@ -99,6 +99,7 @@ memento duplicates [--radius N]       # near-duplicate counts, numbers only, to 
 memento serve --worker http://<mac>:8766   # restoration on a model worker (M7)
 memento worker --models <folder> --listen <ip> --provider coreml   # on the faster machine (M7)
 memento analyze --worker http://<mac>:8766   # CLIP scores of every photo, numbers only (M6)
+memento autorotate                    # turn sideways photos by their faces, undoable (numbers only)
 memento export --to /volume1/homes/isaac/Photos [--dry-run]
 memento undo <batch>                  # also available in the UI
 ```
@@ -121,10 +122,14 @@ restoring with them adds `references` to a run and `/api/restorations/<id>/faces
 ([ADR 0016](adr/0016-faces-restored-with-their-references.md)); motion deblur adds `deblur` to a run
 ([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)). Photo analysis adds `vision` to `/api/summary` and
 `/api/assets/<hash>`, `PUT /api/assets/<hash>/vision/<flag>` (`{"value": true | false | null}`) and the `blurry`,
-`bad_quality` and `dim_indoors` queues ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)).
+`bad_quality` and `dim_indoors` queues ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)). Automatic
+rotation adds `autorotate` to `/api/summary` and `/api/assets/<hash>`, `PUT /api/assets/<hash>/autorotate`
+(`{"action": "undo" | "accept"}`), `/api/autorotate` (`GET` status and runs, `POST` start a run),
+`/api/autorotate/runs/<id>/undo` (`POST`), and the `turned_by_faces` and `check_rotation` queues
+([ADR 0021](adr/0021-automatic-rotation-from-faces.md)).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
-near duplicates, previews, raw tags, restoration runs, faces and photo analysis, `restore/` with the models,
+near duplicates, previews, raw tags, restoration runs, faces, photo analysis and automatic rotation, `restore/` with the models,
 engine, face analysis and worker, `vision/` with CLIP, its labels and what travels to the worker,
 `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
 `memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
@@ -179,7 +184,9 @@ before any fix is possible.
    pictures from CLIP embeddings, with an optional model worker on a faster machine
    ([features/vision.md](features/vision.md), [ADR 0012](adr/0012-local-photo-analysis-with-clip.md)). First part
    done: `memento analyze`, the *Blurry*, *Bad quality* and *Dim indoors* queues with the user's marks, and motion
-   deblur ticked for blurry photos ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)).
+   deblur ticked for blurry photos ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)). Also done:
+   sideways photos turned automatically from their faces, each turn undoable, with the *Turned by faces* and *Check
+   rotation* queues ([ADR 0021](adr/0021-automatic-rotation-from-faces.md)).
 8. **M7 — Photo restoration** (optional extra, independent of M2–M6): from the viewer, enlarge a photo with a choice
    of models and restore its faces, optionally removing motion blur first
    ([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)), on the model worker or locally; results are compared side by side and kept as

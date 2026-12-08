@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, Days, faceUrl, Filters, Item, NO_FILTERS, Picking, Queue, RestoreOverview, Summary } from "./api";
 import { count, QUEUE_LABELS, WEAK_LABELS } from "./format";
+import { AutoRotate } from "./AutoRotate";
 import { Duplicates } from "./Duplicates";
 import { RestoreQueue } from "./RestoreQueue";
 import { Timeline } from "./Timeline";
@@ -261,6 +262,17 @@ export function App() {
                 {Math.round(summary.vision.threshold * 100)}%. Your marks in the viewer win.
               </p>
             </section>
+          )}
+          {summary && (
+            <AutoRotate
+              summary={summary}
+              only={filters.only}
+              onChanged={changed}
+              onQueue={(q) => {
+                set({ only: filters.only === q ? "" : q });
+                if (route.view !== "timeline") navigate({ view: "timeline", group: null });
+              }}
+            />
           )}
           {summary && (summary.inbox.restored ?? 0) > 0 && (
             <section>

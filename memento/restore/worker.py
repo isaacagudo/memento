@@ -59,6 +59,25 @@ def create_worker_app(runner, token):
         except Exception as err:  # noqa: BLE001  a missing model or an unreadable picture, reported to memento
             raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
 
+    @app.post("/orient")
+    async def orient(request: Request):
+        """Which way up each picture of a zip goes, from its faces (ADR 0021). Kept nowhere."""
+        from ..vision.wire import unpack_pictures
+
+        body = await request.body()
+        if not body or len(body) > MAX_BODY:
+            raise HTTPException(400 if not body else 413, "send the pictures as one zip")
+        try:
+            blobs = unpack_pictures(body)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        try:
+            from starlette.concurrency import run_in_threadpool
+            votes, errors = await run_in_threadpool(runner.orient, blobs)
+        except Exception as err:  # noqa: BLE001  a missing model, reported to memento
+            raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
+        return {"votes": votes, "errors": errors}
+
     @app.post("/embed")
     async def embed(request: Request):
         """CLIP embeddings of a zip of pictures (photo analysis, ADR 0012). Kept nowhere."""

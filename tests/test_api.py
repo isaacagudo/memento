@@ -51,7 +51,8 @@ def test_summary_and_inbox(client, inventory):
     assert s["hidden_nonpersonal"] == 1
     assert s["inbox"] == {"no_date": 1, "filename_date": 1, "approx_date": 0, "suspicious_date": 1,
                           "no_location": len(files) - 2, "unreadable": 0, "near_duplicates": 0, "restored": 0,
-                          "blurry": 0, "bad_quality": 0, "dim_indoors": 0}
+                          "blurry": 0, "bad_quality": 0, "dim_indoors": 0, "turned_by_faces": 0,
+                          "check_rotation": 0}
     assert s["vision"] == {"analyzed": 0, "failed": 0, "model": None, "threshold": 0.8}
     assert {c["name"]: c["count"] for c in s["cameras"]} == {"SONY DSC-P72": 3, "Canon EOS 5D": 2, None: 2}
     assert len(s["sources"]) == 1 and s["sources"][0]["count"] == 1

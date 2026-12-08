@@ -20,7 +20,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
 from .. import db as mdb
-from ..engines import catalog, duplicates, preview, rotations, tags, vision
+from ..engines import autorotate, catalog, duplicates, preview, rotations, tags, vision
 from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
@@ -52,13 +52,15 @@ class Store:
         return c
 
 
-def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restorations=None, faces=None):
+def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restorations=None, faces=None, rotator=None):
     """restorations: the queue of restoration runs (engines/restorations.py); None: restoration not set up.
-    faces: the face index (engines/faces.py); by default it uses the restorations' runner."""
+    faces: the face index (engines/faces.py); rotator: automatic rotation (engines/autorotate.py); by default both
+    use the restorations' runner."""
     token = token or secrets.token_urlsafe(18)
     store = Store(db_path)
     restorations = restorations or Restorations(store.db_path)
     faces = faces or FaceIndex(store.db_path, restorations.runner, restorations.unavailable)
+    rotator = rotator or autorotate.AutoRotator(store.db_path, restorations.runner, restorations.unavailable)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -66,6 +68,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         yield
         restorations.stop(timeout=2)
         faces.stop(timeout=2)
+        rotator.stop(timeout=2)
         tags.close()
 
     app = FastAPI(title="memento", version=__version__, docs_url="/docs", redoc_url=None, lifespan=lifespan)
@@ -112,6 +115,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         out["version"] = __version__
         out["exiftool"] = tags.status()
         out["vision"] = vision.summary(store.con())
+        out["autorotate"] = autorotate.summary(store.con())
         return out
 
     @app.get("/api/days")
@@ -143,6 +147,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
             raise HTTPException(404, "unknown asset")
         out["duplicates"] = duplicates.membership(store.con(), h)
         out["vision"] = vision.asset_info(store.con(), h)
+        out["autorotate"] = autorotate.info(store.con(), h)
         prev_h, next_h = catalog.neighbours(store.con(),
                                             filters(kind, camera, source, only, nonpersonal, hide_versions), h)
         out["prev"], out["next"] = prev_h, next_h
@@ -210,7 +215,51 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
             raise HTTPException(404, "unknown asset")
         if row[0] not in ("image", "raw"):
             raise HTTPException(400, "only photos can be rotated")
+        autorotate.user_turned(con, h)
         return {"rotation": rotations.put(con, h, turns)}
+
+    @app.put("/api/assets/{h}/autorotate")
+    def autorotate_decision(h: str, action: str = Body(..., embed=True)):
+        """The user's answer to automatic rotation (ADR 0021): "undo" takes back an automatic turn or dismisses a
+        suggestion (later runs leave the photo alone); "accept" turns it as the faces suggest."""
+        check_hash(h)
+        con = store.con()
+        try:
+            if action == "undo":
+                turns = autorotate.undo(con, h)
+            elif action == "accept":
+                turns = autorotate.accept(con, h)
+            else:
+                raise HTTPException(400, "action is undo or accept")
+        except LookupError as err:
+            raise HTTPException(404, str(err))
+        except ValueError as err:
+            raise HTTPException(409, str(err))
+        return {"rotation": turns, "autorotate": autorotate.info(con, h)}
+
+    @app.get("/api/autorotate")
+    def autorotate_status():
+        """Automatic rotation from faces: the run going on, the latest runs and counts by state."""
+        return {**rotator.status(), **autorotate.summary(store.con())}
+
+    @app.post("/api/autorotate")
+    def autorotate_start(all_cameras: bool = Body(False, embed=True), again: bool = Body(False, embed=True),
+                         suggest_only: bool = Body(False, embed=True)):
+        """Start a run in the background on the photos not looked at yet (again: also those with nothing
+        decided); see GET /api/autorotate for its progress."""
+        try:
+            rotator.start(all_cameras=all_cameras, again=again, suggest_only=suggest_only)
+        except RuntimeError as err:
+            raise HTTPException(409, str(err))
+        return {**rotator.status(), **autorotate.summary(store.con())}
+
+    @app.post("/api/autorotate/runs/{run_id}/undo")
+    def autorotate_undo_run(run_id: int):
+        """Undo every turn of one run that the user has not changed since."""
+        con = store.con()
+        if con.execute("SELECT 1 FROM main.rot_runs WHERE id = ?", (run_id,)).fetchone() is None:
+            raise HTTPException(404, "unknown run")
+        return {"undone": autorotate.undo_run(con, run_id)}
 
     @app.put("/api/assets/{h}/vision/{flag}")
     def vision_mark(h: str, flag: str, value: Optional[bool] = Body(..., embed=True)):
