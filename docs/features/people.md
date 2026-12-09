@@ -28,7 +28,7 @@ Decision: [ADR 0017](../adr/0017-people-tree-of-similar-faces.md). Builds on [fa
 Command line, numbers only: `memento people --scan [--from DATE] [--to DATE] [--all] [--retry] [--limit N]
 [--worker URL | --models DIR]`, `memento people --build [--link 0.25] [--cohesion 0.30] [--min-score 0.8] [--min-px 32] [--min-sharpness 15]
 [--max-roll 30] [--max-yaw 0.45] [--max-lookalikes 30] [--core-score 0.9] [--core-quality 0.5]
-[--attach 0.45] [--min-person 0.5] [--max-covered 0.5]`, `memento people --kinds [--worker URL | --models DIR]`
+[--attach 0.45] [--min-person 0.5] [--max-covered 0.5] [--min-detail 20] [--core-detail 28]`, `memento people --kinds [--worker URL | --models DIR]`
 (CLIP on each face, then the tree), and `memento people`
 for the counts (photos analysed, faces, groups by size and by their weakest join, the five largest groups with
 their mean similarity, the faces left out of the tree by reason, and the thresholds). Thresholds stay as the last
@@ -49,6 +49,9 @@ tree had them until changed, from the command line or the view, and a scan build
    its sharpness is under 15 (blurred or dark) or it is a profile (yaw over 0.45). Then a face that is among the
    10 nearest of more than 30 faces of other photos, each under 0.50 (not surely the same person), is left out as
    *like many faces*: an object or a statue near the middle of every face, which would glue different people.
+   Each face's real detail (`face_detail.measure`, once, from its thumbnail, before each build) is its effective
+   width: the smallest width the face can be reduced to and enlarged back losing at most 10 % of its contrast,
+   noise discounted. Under `min_detail` (20) it is left out as *low detail*; the core needs `core_detail` (28).
    With `--kinds`, CLIP embeds each face's thumbnail once (`face_kinds.classify`, kept in `face_clip`, the
    prompts' vectors in `vis_text`); `face_kinds.scores` gives P(person) among person, statue, painting, toy,
    animal and object, and P(covered) against clear. Under `min_person` (0.50) a face is left out as *not a
@@ -71,7 +74,7 @@ tree had them until changed, from the command line or the view, and a scan build
 
 API: `GET /api/people` (scan status and progress, counts, tree numbers), `POST /api/people/scan`
 (`{"start", "end", "everything", "retry"}`), `POST /api/people/scan/stop`, `POST /api/people/tree`
-(`{"link", "cohesion", "gate": {"min_score", "min_px", "min_sharpness", "max_roll", "max_yaw", "max_lookalikes", "core_score", "core_quality", "attach", "min_person", "max_covered"}}`, what is not
+(`{"link", "cohesion", "gate": {"min_score", "min_px", "min_sharpness", "max_roll", "max_yaw", "max_lookalikes", "core_score", "core_quality", "attach", "min_person", "max_covered", "min_detail", "core_detail"}}`, what is not
 given as in the last tree, in the background), `GET /api/people/left-out?reason=&offset=&limit=&worst=`,
 `GET /api/people/groups?offset=&limit=&min_size=`,
 `GET /api/people/groups/<id>` (every merge and face), `GET /api/people/ungrouped`, `GET /api/faces/<id>/path`,

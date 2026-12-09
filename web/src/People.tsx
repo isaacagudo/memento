@@ -461,6 +461,7 @@ const GATE_OF: Record<string, { key: keyof PeopleGate; label: string; step: numb
   small: { key: "min_px", label: "Let in faces at least this wide (px in the analysed picture)", step: 4 },
   "blurred or dark": { key: "min_sharpness", label: "Let in faces at least this sharp", step: 5 },
   profile: { key: "max_yaw", label: "Let in faces turned up to (yaw)", step: 0.05 },
+  "low detail": { key: "min_detail", label: "Let in faces with at least this real detail (px)", step: 2 },
   "not a person": { key: "min_person", label: "Let in faces at least this likely a real person (CLIP)", step: 0.05 },
   "like many faces": { key: "max_lookalikes", label: "Let in faces that look like up to this many others", step: 5 },
 };
@@ -473,6 +474,7 @@ const MEASURE: Record<string, (v: number) => string> = {
   roll: (v) => `${Math.round(v)}°`,
   lookalikes: (v) => `like ${v}`,
   person: (v) => `person ${v.toFixed(2)}`,
+  detail: (v) => `${v} px real`,
 };
 
 function LeftOutPanel({

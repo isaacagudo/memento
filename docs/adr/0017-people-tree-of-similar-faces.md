@@ -52,12 +52,22 @@ looks like B and B like C, so A and C end up together.
    person's most typical face is near many of its own faces, but surely, so it is not counted. These thresholds
    are first guesses: the view shows the faces left out for each reason, nearest to the threshold first, and can
    build the tree again with another threshold, which then stays.
+   **Real detail.** The box width says how large a face is, not how much of it is really there: an enlarged,
+   blurred, dark or noisy face holds the detail of a much smaller one. Each face's thumbnail is measured once
+   (`face_detail`): its effective width is the smallest width it can be reduced to and enlarged back losing little
+   of its contrast, noise discounted (Immerkaer's estimate). Under 20 px a face is left out (*low detail*); the core
+   needs 28. Brightness is kept but not used: a threshold on it would also hit dark skin.
    **What a face is, by CLIP** (`memento people --kinds`, on a worker or locally with the CLIP files): the
    detector also finds faces in statues, paintings, toys, animals and some objects, and no threshold of quality
    tells them from people. CLIP (the photo-analysis model, ADR 0019) looks at each face's 112 px thumbnail once
    (`face_clip`); zero-shot scores against two groups of prompts leave out faces less than 0.50 likely a real
    person ("not a person", with the likeliest kind) and keep faces more than 0.50 likely covered (sunglasses, a
    mask, a hand) out of the core. Faces CLIP has not looked at are kept.
+   **Next: votes for the faces left over.** The faces left out or alone are a minority in recent photos and videos.
+   Once the groups are firm (named, phase 2), each leftover face will be compared with every face of every group:
+   its votes for a group are the group's faces among its 20 nearest that are at least 0.363 like it. A face is
+   *suggested* (never merged) for the group with most votes when it has at least 3 and twice as many as the next
+   group, for the owner to confirm; the votes are shown with it.
 3. **Why a face is there.** Each merge keeps the pair of faces that made it, their similarity, the cohesion of the
    two sides, the size and the dates (`ppl_nodes`). The merges of a group link all its faces with pairs, so between
    any two faces there is one chain of pairs: the **path** of a face to the group's most typical face. A merge is

@@ -546,6 +546,13 @@ def cmd_people(args):
             print("Looked at %d faces in %.0f s, %d could not be read." % (stats["done"], stats["seconds"],
                                                                           stats["failed"]))
     if args.scan or args.build or args.kinds:
+        from .engines import face_detail
+        from .engines.faces import FaceIndex
+        n = len(face_detail.pending(con))
+        if n:
+            print("Measuring the real detail of %d faces (once, from their thumbnails)…" % n)
+            d = face_detail.measure(con, FaceIndex(db_path, None))
+            print("Measured %d faces in %.0f s, %d unreadable." % (d["done"], d["seconds"], d["failed"]))
         params = people.settings(con)
         for k in ("link", "cohesion"):
             if getattr(args, k) is not None:
@@ -573,15 +580,20 @@ def cmd_people(args):
         if out:
             print("Faces left out of the tree: %s." % ", ".join("%s %d" % kv for kv in sorted(out.items())))
         g = s["tree"]["gate"]
-        print("Thresholds: link %.2f, cohesion %.2f; faces with detector score >= %.2f, >= %g px wide, sharpness >= "
-              "%g, tilt <= %g degrees, yaw <= %.2f, like at most %d faces (People tab: the faces left out, by reason)."
-              % (s["tree"]["link"], s["tree"]["cohesion"], g["min_score"], g["min_px"], g["min_sharpness"],
-                 g["max_roll"], g["max_yaw"], g["max_lookalikes"]))
+        print("Thresholds: link %.2f, cohesion %.2f; faces with detector score >= %.2f, >= %g px wide, real detail >= "
+              "%g px, sharpness >= %g, tilt <= %g degrees, yaw <= %.2f, like at most %d faces (People tab: the faces "
+              "left out, by reason)." % (s["tree"]["link"], s["tree"]["cohesion"], g["min_score"], g["min_px"],
+                                         g["min_detail"], g["min_sharpness"], g["max_roll"], g["max_yaw"],
+                                         g["max_lookalikes"]))
         if "core" in s["tree"]:
-            print("Core of the tree: %d good faces (detector score >= %.2f, quality >= %.2f). Of the %d other faces, "
-                  "%d joined a group at >= %.2f; the rest are alone."
-                  % (s["tree"]["core"], g["core_score"], g["core_quality"], s["tree"]["faces"] - s["tree"]["core"],
-                     s["tree"]["attached"], g["attach"]))
+            print("Core of the tree: %d good faces (detector score >= %.2f, quality >= %.2f, real detail >= %g px). Of "
+                  "the %d other faces, %d joined a group at >= %.2f; the rest are alone."
+                  % (s["tree"]["core"], g["core_score"], g["core_quality"], g["core_detail"],
+                     s["tree"]["faces"] - s["tree"]["core"], s["tree"]["attached"], g["attach"]))
+            from .engines import face_detail
+            dist = face_detail.distribution(con)
+            if dist:
+                print("Real detail of the faces (px): %s." % ", ".join("%s %d" % kv for kv in dist))
         from .engines import face_kinds
         k = face_kinds.counts(con, g["min_person"], g["max_covered"])
         if k["looked"] or k["failed"]:
@@ -768,6 +780,9 @@ def main(argv=None):
     p.add_argument("--max-yaw", type=float, help="faces in the tree: most turn towards a profile, 0.45" + kept)
     p.add_argument("--max-lookalikes", type=int,
                    help="faces in the tree: like at most this many faces of other photos, 30" + kept)
+    p.add_argument("--min-detail", type=int,
+                   help="faces in the tree: least effective width, the real detail in px (8-60), 20" + kept)
+    p.add_argument("--core-detail", type=int, help="core of the tree: least effective width in px, 28" + kept)
     p.add_argument("--min-person", type=float,
                    help="faces in the tree: least CLIP chance of a real person (with --kinds), 0.50" + kept)
     p.add_argument("--max-covered", type=float,

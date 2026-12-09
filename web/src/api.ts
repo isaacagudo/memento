@@ -627,6 +627,8 @@ export interface PeopleGate {
   attach: number;
   min_person: number;
   max_covered: number;
+  min_detail: number;
+  core_detail: number;
 }
 
 export interface LeftOutFace extends PersonFace {

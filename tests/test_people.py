@@ -14,7 +14,7 @@ from PIL import Image
 from memento import db as mdb
 from memento.api.app import create_app
 from memento.cli import main
-from memento.engines import face_kinds, faces as fx, rotations
+from memento.engines import face_detail, face_kinds, faces as fx, rotations
 from memento.engines import people
 from memento.engines.faces import FaceIndex
 from memento.engines.restorations import Restorations
@@ -253,6 +253,52 @@ def test_clip_looks_at_each_face_once(inventory, demo):
     assert all(v["kind"] == "person" for v in face_kinds.scores(con).values())
 
 
+def _texture(src, gain=1.0, noise=0.0, seed=0):
+    """A 112 px WebP thumbnail with detail down to 'src' pixels (1/f noise, like a natural picture)."""
+    rng = np.random.default_rng(seed)
+    f = np.fft.fftfreq(224)
+    k = np.sqrt(f[:, None] ** 2 + f[None, :] ** 2)
+    k[0, 0] = 1
+    x = np.real(np.fft.ifft2(np.fft.fft2(rng.standard_normal((224, 224))) / k))
+    x = np.clip((x - x.mean()) / x.std() * 40 + 120, 0, 255).astype(np.uint8)
+    side = round(src * 112 / 60)
+    im = Image.fromarray(x).resize((side, side), Image.LANCZOS).resize((112, 112), Image.BICUBIC)
+    a = np.asarray(im, np.float32) * gain + rng.normal(0, noise, (112, 112)) if noise else np.asarray(im) * gain
+    buf = io.BytesIO()
+    Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)).convert("RGB").save(buf, "WEBP", quality=90)
+    return buf.getvalue()
+
+
+def test_real_detail_of_a_face():
+    """Effective width: an enlarged small face reads small, noise is not detail, a dark noisy face reads less."""
+    sharp = face_detail.measure_picture(_texture(60))[0]
+    small = face_detail.measure_picture(_texture(16))[0]
+    tiny = face_detail.measure_picture(_texture(10))[0]
+    dark = face_detail.measure_picture(_texture(60, gain=0.25, noise=6))[0]
+    noisy_small = face_detail.measure_picture(_texture(16, noise=8))[0]
+    assert sharp >= 32 and 12 <= small <= 24 and tiny <= 16 and dark < sharp and noisy_small <= 24
+    light = face_detail.measure_picture(_texture(60, gain=0.25))[1]
+    assert light < 60
+
+
+def test_faces_with_little_detail(tmp_path):
+    """Too little real detail: out; some, but not enough for the core: only a leaf of a firm group."""
+    con = _db(tmp_path)
+    e = np.eye(128)
+    good = [_add(con, "p%d" % k, e[0] + 0.3 * e[10 + k]) for k in range(3)]
+    blur = _add(con, "blur", e[0] + 0.3 * e[30])
+    soft = _add(con, "soft", e[0] + 0.3 * e[31])
+    dim = [_add(con, "d%d" % k, e[5] + 0.2 * e[40 + k]) for k in range(2)]    # another person, only soft faces
+    rows = [(f, 40) for f in good] + [(blur, 10), (soft, 20)] + [(f, 20) for f in dim]
+    con.executemany("INSERT INTO face_detail(face, detail, light, contrast) VALUES (?, ?, 100, 30)", rows)
+    con.commit()
+    info = people.build(con)
+    assert info["left_out"] == {"low detail": 1} and info["core"] == 3 and info["attached"] == 1
+    assert set(good) | {soft} in _groups(con).values() and info["groups"] == 1
+    seen = people.left_out_faces(con, "low detail")
+    assert seen["total"] == 1 and seen["items"][0]["value"] == 10 and seen["measure"] == "detail"
+
+
 def test_a_face_like_everyone_is_left_out(tmp_path):
     """An object or a statue near the middle of every face looks a little like many people: it would glue them
     together, so it stays out. A person's most typical face, surely like its own, is not counted."""
@@ -391,8 +437,12 @@ def test_people_view_from_scan_to_path(inventory, client):
     assert st["scan"]["last"]["done"] == 2 and st["counts"]["faces"] == 3 and st["tree"]["groups"] == 0
     c.post("/api/people/scan", json={})
     st = _idle(c)
-    assert st["counts"]["faces"] == 5 and st["groups"] == 1 and st["tree"]["new_faces"] == 0
-    c.post("/api/people/tree", json={"gate": {"core_quality": 0, "core_score": 0}})     # every face in the core
+    # the test photos are flat colours: their faces hold almost no real detail
+    assert st["counts"]["faces"] == 5 and st["tree"]["new_faces"] == 0 and st["tree"]["left_out"]["low detail"] >= 4
+    c.post("/api/people/tree", json={"gate": {"min_detail": 0}})
+    st = _idle(c)
+    assert st["groups"] == 0                                                      # and none is in the core
+    c.post("/api/people/tree", json={"gate": {"core_quality": 0, "core_score": 0, "core_detail": 0}})
     st = _idle(c)
     assert st["groups"] == 2 and st["tree"]["gate"]["core_quality"] == 0
 

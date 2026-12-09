@@ -232,6 +232,15 @@ CREATE TABLE IF NOT EXISTS ppl_groups (
     faces    TEXT                  -- JSON: a few representative face ids, best first
 );
 
+-- How much real detail each face holds (engines/face_detail.py, ADR 0017), measured once on its thumbnail.
+CREATE TABLE IF NOT EXISTS face_detail (
+    face     INTEGER PRIMARY KEY,  -- faces.id
+    detail   INTEGER,              -- effective width in px (8-60); NULL: the thumbnail could not be read
+    light    REAL,                 -- mean brightness 0-255
+    contrast REAL,                 -- standard deviation of the brightness, noise discounted
+    error    TEXT
+);
+
 -- What each face is, by CLIP (engines/face_kinds.py, ADR 0017): its thumbnail's embedding; the scores (person or
 -- statue, painting, toy, animal, object; covered or not) come from it and the prompts.
 CREATE TABLE IF NOT EXISTS face_clip (
