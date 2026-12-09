@@ -1,0 +1,299 @@
+"""People, phase 1 (ADR 0017): the scan of every photo's faces, and the tree of similar faces with the pair of faces
+behind each merge."""
+
+import collections
+import io
+import os
+import time
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from memento import db as mdb
+from memento.api.app import create_app
+from memento.cli import main
+from memento.engines import faces as fx
+from memento.engines import people
+from memento.engines.faces import FaceIndex
+from memento.engines.restorations import Restorations
+
+from conftest import blake, snapshot
+from test_faces import FaceRunner
+from test_restore import TOKEN
+
+
+# ---- the tree, on synthetic faces ----
+
+def _db(tmp_path):
+    con = mdb._open_main(str(tmp_path / "t.db"))
+    return con
+
+
+def _add(con, h, vec, day="2010-05-01", px=120, roll=0.0):
+    v = np.asarray(vec, np.float32)
+    v = v / np.linalg.norm(v)
+    if con.execute("SELECT 1 FROM cat_assets WHERE hash = ?", (h,)).fetchone() is None:
+        con.execute("INSERT INTO cat_assets(hash, kind, date, day) VALUES (?, 'image', ?, ?)",
+                    (h, day + " 12:00:00" if day else None, day))
+    return con.execute("INSERT INTO faces(hash, job, x, y, w, h, points, px, sharpness, yaw, roll, embedding) "
+                       "VALUES (?, 0, 0, 0, .1, .1, '[]', ?, 300, 0, ?, ?)", (h, px, roll, v.tobytes())).lastrowid
+
+
+def _people(con, n_people, per, noise, seed=0, start=0):
+    """per faces of each of n_people (unit vectors along their own axis), one photo each; {face id: person}."""
+    rng = np.random.default_rng(seed)
+    truth = {}
+    for p in range(n_people):
+        for k in range(per):
+            v = np.eye(128)[start + p] + noise * rng.standard_normal(128) / np.sqrt(128)
+            truth[_add(con, "p%d-%d-%d" % (start + p, k, seed), v, "2010-%02d-01" % (1 + k % 12))] = start + p
+    return truth
+
+
+def _groups(con):
+    out = collections.defaultdict(set)
+    for f, g in con.execute("SELECT face, grp FROM ppl_faces"):
+        out[g].add(f)
+    return out
+
+
+def test_dates_of_a_scan():
+    assert people.date_range("2004", "2006") == ("2004-01-01", "2006-12-31")
+    assert people.date_range("2004-03", None) == ("2004-03-01", None)
+    assert people.date_range(None, "2004-02-10") == (None, "2004-02-10")
+    for bad in (("04", None), ("2006", "2004"), ("2004/03", None)):
+        with pytest.raises(ValueError):
+            people.date_range(*bad)
+
+
+def test_the_tree_groups_each_person_and_keeps_why(tmp_path):
+    con = _db(tmp_path)
+    truth = _people(con, 4, 12, 0.8)
+    alone = _add(con, "stranger", np.eye(128)[100])
+    info = people.build(con)
+    assert info["faces"] == 49 and info["groups"] == 4 and info["grouped"] == 48
+    groups = _groups(con)
+    assert groups[None] == {alone}
+    for g, members in groups.items():
+        if g is not None:
+            assert len({truth[f] for f in members}) == 1 and len(members) == 12      # one person, all of them
+    # each group's merges join its faces with n - 1 pairs, each pair one face from each side
+    for g in con.execute("SELECT id, size, root, weakest, cohesion FROM ppl_groups"):
+        nodes = con.execute("SELECT id, parent, a, b, sim, size FROM ppl_nodes WHERE grp = ?", (g[0],)).fetchall()
+        assert len(nodes) == g[1] - 1 and [n[0] for n in nodes if n[1] is None] == [g[2]]
+        assert min(n[4] for n in nodes) == pytest.approx(g[3]) and g[4] > 0.4
+        assert all(n[4] >= people.LINK for n in nodes)
+    # the path of a face: a chain of merged pairs to the group's most representative face
+    g = people.group(con, 1)
+    some = g["faces"][-1]["id"]
+    path = people.path(con, some)
+    steps = path["steps"]
+    assert path["group"] == 1 and steps[0]["id"] == some and steps[-1]["id"] == g["representatives"][0]
+    pairs = {frozenset((n["a"], n["b"])): n["sim"] for n in g["nodes"]}
+    for x, y in zip(steps, steps[1:]):
+        assert pairs[frozenset((x["id"], y["id"]))] == x["sim"]
+    assert steps[-1]["sim"] is None
+    assert people.path(con, alone) == {"group": None, "steps": []}
+    assert people.ungrouped(con)["items"][0]["id"] == alone
+
+
+def test_branches_of_different_people_do_not_chain(tmp_path):
+    """A face halfway between two people matches each of them well, but the two people, as a whole, are not
+    alike: the second join is refused for cohesion and the halfway face goes with one of them."""
+    con = _db(tmp_path)
+    truth = _people(con, 2, 8, 0.5)
+    middle = _add(con, "middle", np.eye(128)[0] + np.eye(128)[1])
+    info = people.build(con)
+    assert info["groups"] == 2 and info["refused"].get("cohesion", 0) >= 1
+    groups = [m for g, m in _groups(con).items() if g is not None]
+    assert sorted(len({truth.get(f, -1) for f in m if f != middle}) for m in groups) == [1, 1]
+    # with no cohesion rule, the halfway face chains them into one group
+    assert people.build(con, cohesion=-1)["groups"] == 1
+
+
+def test_two_faces_of_one_photo_are_never_one_person(tmp_path):
+    con = _db(tmp_path)
+    twin = np.eye(128)[0]
+    a = _add(con, "photo", twin)
+    b = _add(con, "photo", twin + 0.01)               # the same face twice in one photo: a reflection, a poster
+    c = _add(con, "other", twin)
+    people.build(con)
+    grp = dict(con.execute("SELECT face, grp FROM ppl_faces").fetchall())
+    assert grp[c] is not None and grp[a] != grp[b]
+    assert people.tree_info(con)["refused"] == {"same photo": 1}
+
+
+def test_sideways_faces_are_left_out(tmp_path):
+    con = _db(tmp_path)
+    _people(con, 1, 3, 0.3)
+    sideways = _add(con, "turned", np.eye(128)[0], roll=88)
+    info = people.build(con)
+    assert info["faces"] == 3
+    assert con.execute("SELECT 1 FROM ppl_faces WHERE face = ?", (sideways,)).fetchone() is None
+    # faces found after the build: the tree says it is behind
+    _add(con, "later", np.eye(128)[0])
+    con.commit()
+    assert people.tree_info(con)["new_faces"] == 2      # the sideways face, and the new one
+
+
+def test_a_person_seen_at_one_party_still_joins_other_years(tmp_path, monkeypatch):
+    """Many faces of one day fill a face's nearest neighbours; neighbours from other days are looked for too."""
+    monkeypatch.setattr(people, "K_NEAR", 3)
+    monkeypatch.setattr(people, "K_OTHER", 3)
+    con = _db(tmp_path)
+    rng = np.random.default_rng(3)
+    older = np.eye(128)[0] + 0.6 * np.eye(128)[5]                      # the same person, years later
+    party = [_add(con, "party%d" % k, np.eye(128)[0] + 0.2 * rng.standard_normal(128) / 11, "2008-06-01")
+             for k in range(10)]
+    later = [_add(con, "later%d" % k, older + 0.2 * rng.standard_normal(128) / 11, "2012-01-01") for k in range(4)]
+    people.build(con)
+    grp = dict(con.execute("SELECT face, grp FROM ppl_faces").fetchall())
+    assert grp[later[0]] is not None and grp[later[0]] == grp[party[0]]
+    monkeypatch.setattr(people, "K_OTHER", 0)
+    people.build(con)
+    grp = dict(con.execute("SELECT face, grp FROM ppl_faces").fetchall())
+    assert grp[later[0]] != grp[party[0]]
+
+
+# ---- the scan, on the demo library ----
+
+@pytest.fixture()
+def demo(inventory, tmp_path, monkeypatch):
+    monkeypatch.setattr(fx, "RETRY_SECONDS", 0.05)
+    _, inv, _ = inventory
+    db = str(tmp_path / "memento.db")
+    main(["init", "--from", inv, "--db", db])
+    return db
+
+
+def test_scan_order_from_the_middle_of_the_range(inventory, demo):
+    _, _, files = inventory
+    con = mdb.connect(demo)
+    dates = dict(con.execute("SELECT hash, date FROM cat_assets").fetchall())
+    order = people.candidates(con)
+    assert blake(files["icon"]) not in order                                   # non-personal: left out
+    assert blake(files["icon"]) in people.candidates(con, everything=True)
+    n_dated = sum(1 for h in order if dates[h])
+    assert all(dates[h] for h in order[:n_dated]) and not any(dates[h] for h in order[n_dated:])   # undated last
+    # dated photos from the middle of the range outwards: 2007-06-14 and -15 around 2007-07-02
+    assert people.candidates(con, "2007", "2007") == [blake(files["zipped"]), blake(files["old"])]
+    assert people.candidates(con, "2019-08-12", "2019-08-12") == [blake(files["beach"]), blake(files["dinner"])]
+    assert people.candidates(con, "2020") == []
+
+
+def test_scan_finds_every_face_without_filling_the_preview_cache(inventory, demo, monkeypatch):
+    tree, _, files = inventory
+    before = snapshot(str(tree))
+    runner = FaceRunner()
+    index = FaceIndex(demo, runner)
+    con = mdb.connect(demo)
+    todo = people.candidates(con)
+    stats = people.scan(con, index, todo, log=lambda m: None)
+    assert stats["done"] == len(todo) and stats["faces"] == 5 and runner.seen == len(todo)
+    assert people.candidates(con) == []                                         # can stop and go on
+    assert not os.path.isdir(os.path.join(mdb.cache_dir(demo), "preview"))     # previews were not kept
+    ids = [r[0] for r in con.execute("SELECT id FROM faces WHERE job = 0")]
+    assert all(os.path.isfile(index.thumb_path(i)) for i in ids)
+    assert snapshot(str(tree)) == before                                        # the backups are only read
+    info = people.build(con)
+    assert info["faces"] == 5 and info["groups"] == 2                           # A twice, C twice; B alone
+    c = people.counts(con)
+    assert c["faces"] == 5 and c["scanned"] == c["photos"] - c["failed"]
+
+
+def test_scan_waits_for_restorations(inventory, demo, monkeypatch):
+    monkeypatch.setattr(people, "BUSY_SECONDS", 0.01)
+    runner = FaceRunner()
+    con = mdb.connect(demo)
+    con.execute("INSERT INTO res_jobs(hash, scale, faces, status, created) VALUES ('x', 2, 0, 'queued', 0)")
+    con.commit()
+    told = []
+
+    def wait(why):
+        told.append(why)
+        if len(told) == 3:
+            con.execute("UPDATE res_jobs SET status = 'done'")
+            con.commit()
+    stats = people.scan(con, FaceIndex(demo, runner), people.candidates(con)[:1], wait=wait, log=lambda m: None)
+    assert told[:3] == ["a restoration goes first"] * 3 and told[3] is None and stats["done"] == 1
+
+
+@pytest.fixture()
+def client(demo):
+    runner = FaceRunner()
+    app = create_app(demo, token=TOKEN, hosts=["testserver"], restorations=Restorations(demo, runner))
+    with TestClient(app) as c:
+        c.cookies.set("memento_token", TOKEN)
+        yield c, runner
+
+
+def _idle(c):
+    for _ in range(500):
+        st = c.get("/api/people").json()
+        if not st["scan"]["running"] and not st["scan"]["building"]:
+            return st
+        time.sleep(0.02)
+    raise AssertionError("the scan did not end")
+
+
+def test_people_view_from_scan_to_path(inventory, client):
+    _, _, files = inventory
+    c, runner = client
+    st = c.get("/api/people").json()
+    assert st["tree"] is None and st["counts"]["faces"] == 0 and st["scan"]["available"]
+    assert c.post("/api/people/scan", json={"start": "2019/08"}).status_code == 400
+    r = c.post("/api/people/scan", json={"start": "2019", "end": "2019"})
+    assert r.status_code == 200, r.text
+    st = _idle(c)
+    assert st["last_scan"] == {"start": "2019", "end": "2019", "everything": False}
+    assert st["scan"]["last"]["done"] == 2 and st["counts"]["faces"] == 3 and st["tree"]["groups"] == 1
+    c.post("/api/people/scan", json={})
+    st = _idle(c)
+    assert st["counts"]["faces"] == 5 and st["groups"] == 2 and st["tree"]["new_faces"] == 0
+
+    groups = c.get("/api/people/groups", params={"min_size": 2}).json()
+    assert groups["total"] == 2 and [g["size"] for g in groups["items"]] == [2, 2]
+    assert c.get("/api/people/groups").json() == {"total": 0, "smaller": 2, "items": []}
+    g = c.get("/api/people/groups/%d" % groups["items"][0]["id"]).json()
+    assert len(g["nodes"]) == 1 and len(g["faces"]) == 2 and g["nodes"][0]["strength"] in ("sure", "probable",
+                                                                                           "doubtful")
+    a, b = g["nodes"][0]["a"], g["nodes"][0]["b"]
+    path = c.get("/api/faces/%d/path" % a, params={"to": b}).json()
+    assert [s["id"] for s in path["steps"]] == [a, b] and path["steps"][0]["sim"] == g["nodes"][0]["sim"]
+    assert c.get("/api/people/groups/99").status_code == 404
+    alone = c.get("/api/people/ungrouped").json()
+    assert alone["total"] == 1
+
+    thumb = c.get("/api/faces/%d/thumb" % a, params={"r": 0})
+    assert thumb.status_code == 200 and Image.open(io.BytesIO(thumb.content)).size == (fx.THUMB_PX, fx.THUMB_PX)
+    assert "max-age" in thumb.headers["cache-control"]
+
+    r = c.post("/api/people/tree", json={"cohesion": 0.99})
+    assert r.status_code == 200
+    st = _idle(c)
+    assert st["groups"] in (0, 2) and st["tree"]["cohesion"] == 0.99
+
+
+def test_people_command_prints_numbers(inventory, demo, capsys):
+    main(["people", "--db", demo, "--build"])
+    out = capsys.readouterr().out
+    assert "Tree of 0 faces" in out and "Faces: 0." in out
+    with pytest.raises(SystemExit):
+        main(["people", "--db", demo, "--scan", "--from", "2019/01"])
+
+
+def test_scan_stops_when_no_copy_is_reachable(inventory, demo, monkeypatch):
+    monkeypatch.setattr(people, "MAX_UNREACHABLE", 2)
+    index = FaceIndex(demo, FaceRunner())
+    monkeypatch.setattr(index, "picture", lambda con, h, keep=True: (None, 0))
+    con = mdb.connect(demo)
+    with pytest.raises(OSError, match="mounted"):
+        people.scan(con, index, people.candidates(con), log=lambda m: None)
+    assert people.counts(con)["failed"] == 1                   # the first one is recorded; the scan stops at the second
+
+    broken = FaceIndex(demo, FaceRunner())
+    monkeypatch.setattr(broken.runner, "faces", lambda data: 1 / 0)
+    stats = people.scan(con, broken, people.candidates(con)[:2], log=lambda m: None)
+    assert stats["failed"] == 2 and people.counts(con)["failed"] == 1   # a runner error is not the photo's: not kept

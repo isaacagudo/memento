@@ -9,6 +9,7 @@
   memento worker --listen 192.168.64.1 --provider coreml   # serve them to memento on another machine
   memento analyze --worker http://192.168.64.1:8766   # CLIP scores: blurry and weak photos (ADR 0012, 0019)
   memento autorotate                         # turn sideways photos by their faces, undoable (ADR 0021)
+  memento people --scan --from 2004 --to 2006   # find every photo's faces, then group similar ones (ADR 0017)
 """
 
 import argparse
@@ -16,6 +17,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 import webbrowser
 
 from . import __version__
@@ -433,6 +435,82 @@ def cmd_autorotate(args):
               % stats["run"])
 
 
+def cmd_people(args):
+    """Find the faces of every photo and build the tree of similar faces (ADR 0017); prints numbers only."""
+    _logging(args)
+    db_path = os.path.abspath(args.db)
+    try:
+        con = mdb.connect(db_path)
+    except mdb.InventoryError as err:
+        sys.exit(str(err))
+    from .engines import catalog, people
+    catalog.refresh(con, log=print)
+    if args.scan:
+        from .engines.faces import FaceIndex
+        from .restore import engine
+        try:
+            people.date_range(args.date_from, args.date_to)
+        except ValueError as err:
+            sys.exit(str(err))
+        if args.worker:
+            runner = _worker_client(args.worker, args.worker_token_file)
+            reason = runner.ready()
+            if reason:
+                sys.exit(reason)
+        else:
+            import importlib.util
+            if importlib.util.find_spec("cv2") is None:
+                sys.exit("Finding faces here needs OpenCV (%s), or a worker: --worker URL." % RESTORE_EXTRA)
+            from .restore.models import DETECTOR, RECOGNIZER, ModelDir, ModelError
+            models = ModelDir(args.models)
+            try:
+                models.path(DETECTOR)
+                models.path(RECOGNIZER)
+            except ModelError as err:
+                sys.exit("%s\nGet the face models with: memento models get yunet sface --dir %s" % (err, args.models))
+            runner = engine.LocalRunner(engine.Restorer(models, engine.Backend("cpu")))
+        index = FaceIndex(db_path, runner)
+        todo = people.candidates(con, args.date_from, args.date_to, args.all, args.retry)
+        if args.limit:
+            todo = todo[:args.limit]
+        print("Faces looked for on %s: %d photos to analyse" % (runner.where, len(todo)))
+        last = [0.0]
+
+        def progress(s):
+            if time.time() - last[0] >= 30 or s["done"] == s["total"]:
+                last[0] = time.time()
+                print("%d of %d photos, %d faces, %d failed" % (s["done"], s["total"], s["faces"], s["failed"]))
+
+        try:
+            stats = people.scan(con, index, todo, progress=progress,
+                                log=lambda m: print(m) if args.log_level == "debug" else None)
+        except KeyboardInterrupt:
+            print("Stopped: what was found is kept; run it again to go on.")
+            stats = None
+        except OSError as err:
+            sys.exit("Scan stopped: %s" % err)
+        if stats:
+            print("Analysed %d photos in %.0f s: %d faces, %d could not be read."
+                  % (stats["done"], stats["seconds"], stats["faces"], stats["failed"]))
+    if args.scan or args.build:
+        info = people.build(con, link=args.link, cohesion=args.cohesion)
+        print("Tree of %d faces built in %.1f s: %d groups (%d faces), %d alone. Merges refused: %s."
+              % (info["faces"], info["seconds"], info["groups"], info["grouped"], info["faces"] - info["grouped"],
+                 ", ".join("%s %d" % kv for kv in sorted(info["refused"].items())) or "none"))
+    c = people.counts(con, args.all)
+    s = people.summary(con)
+    print("Photos: %d, analysed %d, failed %d. Faces: %d." % (c["photos"], c["scanned"], c["failed"], c["faces"]))
+    if s["tree"]:
+        print("Groups by size: %s; largest %d. By weakest merge: %s."
+              % (", ".join("%s: %d" % (k, s["sizes"].get(k, 0)) for k in ("2", "3-9", "10-99", "100+")),
+                 s["largest"], ", ".join("%s %d" % (k, s["strength"].get(k, 0)) for k in ("sure", "probable",
+                                                                                       "doubtful"))))
+        if s["tree"]["new_faces"]:
+            print("%d faces found since the tree was built: memento people --build" % s["tree"]["new_faces"])
+    else:
+        print("No tree yet: memento people --build")
+
+
 def cmd_analyze(args):
     """CLIP embeddings and scores of every photo (ADR 0012, ADR 0019); prints numbers only."""
     _logging(args)
@@ -578,6 +656,26 @@ def main(argv=None):
     p.add_argument("--undo-run", type=int, metavar="RUN", help="undo the turns of one run (those not changed since)")
     p.add_argument("--log-level", default="info", choices=("info", "debug"), help="debug: tracebacks and timings")
     p.set_defaults(func=cmd_autorotate)
+
+    p = sub.add_parser("people", help="find every photo's faces and group similar ones (numbers only)")
+    p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
+    p.add_argument("--scan", action="store_true", help="find the faces of the photos not analysed yet, then build")
+    p.add_argument("--from", dest="date_from", metavar="DATE", help="scan from this date (YYYY, YYYY-MM or YYYY-MM-DD)")
+    p.add_argument("--to", dest="date_to", metavar="DATE", help="scan up to this date; with a range, from its middle out")
+    p.add_argument("--all", action="store_true", help="also non-personal pictures (icons, wallpapers…)")
+    p.add_argument("--retry", action="store_true", help="try again the photos that could not be read")
+    p.add_argument("--limit", type=int, default=0, help="analyse at most this many photos (a trial run)")
+    p.add_argument("--build", action="store_true", help="only build the tree again from the faces found")
+    p.add_argument("--link", type=float, default=0.25, help="least similarity of a pair that joins (default 0.25)")
+    p.add_argument("--cohesion", type=float, default=0.20,
+                   help="least mean similarity between two branches that join (default 0.20)")
+    p.add_argument("--worker", metavar="URL", help="find the faces on a model worker, e.g. http://192.168.64.1:8766")
+    p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
+                   help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)
+    p.add_argument("--models", metavar="FOLDER", default=DEFAULT_MODELS,
+                   help="without --worker: folder with yunet and sface (default: %s)" % DEFAULT_MODELS)
+    p.add_argument("--log-level", default="info", choices=("info", "debug"), help="debug: each photo that fails")
+    p.set_defaults(func=cmd_people)
 
     p = sub.add_parser("duplicates", help="near-duplicate counts (numbers only, no paths), for tuning")
     p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")

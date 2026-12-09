@@ -157,3 +157,20 @@ def get_preview(con, db_path, h, kind, orientation, turns=0):
             with open(base, "rb") as f:
                 _write(dest, rotations.rotate_webp(f.read(), turns, PREVIEW_QUALITY))
     return dest
+
+
+def preview_bytes(con, db_path, h, kind, orientation, turns=0):
+    """The preview's WebP bytes, turned 'turns', without writing the cache: read from it when there, else rendered
+    in memory. For a scan of every photo, which would otherwise fill the cache with all of them. None when no
+    copy can be read."""
+    for path, t in ((preview_path(db_path, h, turns), 0), (preview_path(db_path, h), turns)):
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                data = f.read()
+            break
+    else:
+        raw = read_copy(con, h)
+        if raw is None:
+            return None
+        data, t = render(raw, kind, orientation), turns
+    return rotations.rotate_webp(data, t, PREVIEW_QUALITY) if t else data

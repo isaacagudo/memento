@@ -4,6 +4,7 @@ The server listens on 127.0.0.1 only. Every request needs the session token: the
 opens carries it once (``/?token=…``), and the server turns it into an HttpOnly cookie.
 """
 
+import json
 import mimetypes
 import os
 import re
@@ -20,7 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
 from .. import db as mdb
-from ..engines import autorotate, catalog, duplicates, preview, rotations, tags, vision
+from ..engines import autorotate, catalog, duplicates, people, preview, rotations, tags, vision
 from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
@@ -52,15 +53,17 @@ class Store:
         return c
 
 
-def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restorations=None, faces=None, rotator=None):
+def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restorations=None, faces=None, rotator=None,
+               scanner=None):
     """restorations: the queue of restoration runs (engines/restorations.py); None: restoration not set up.
     faces: the face index (engines/faces.py); rotator: automatic rotation (engines/autorotate.py); by default both
-    use the restorations' runner."""
+    use the restorations' runner. scanner: the People scan (engines/people.py), on the face index."""
     token = token or secrets.token_urlsafe(18)
     store = Store(db_path)
     restorations = restorations or Restorations(store.db_path)
     faces = faces or FaceIndex(store.db_path, restorations.runner, restorations.unavailable)
     rotator = rotator or autorotate.AutoRotator(store.db_path, restorations.runner, restorations.unavailable)
+    scanner = scanner or people.Scanner(store.db_path, faces, restorations.unavailable)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -69,6 +72,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         restorations.stop(timeout=2)
         faces.stop(timeout=2)
         rotator.stop(timeout=2)
+        scanner.stop(timeout=2)
         tags.close()
 
     app = FastAPI(title="memento", version=__version__, docs_url="/docs", redoc_url=None, lifespan=lifespan)
@@ -508,6 +512,76 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         data = face_call(faces.run_crop, job_id, face_id, r)
         return Response(data, media_type="image/webp",
                         headers={"Cache-Control": "private, max-age=86400" if v else "private, no-cache"})
+
+    @app.get("/api/faces/{face_id}/thumb")
+    def face_thumb(face_id: int, r: Optional[int] = None):
+        """A small crop of a face (WebP), upright as its photo is shown: kept when the face was found, so the People
+        view needs no photo. r (the photo's rotation) keys the browser cache."""
+        data = face_call(faces.thumb, face_id)
+        return Response(data, media_type="image/webp",
+                        headers={"Cache-Control": "private, max-age=86400" if r is not None else "private, no-cache"})
+
+    @app.get("/api/faces/{face_id}/path")
+    def face_path(face_id: int, to: Optional[int] = None):
+        """Why a face is in its group of the People tree: the chain of pairs of similar faces from it to 'to'
+        (default: the group's most representative face), each with its similarity."""
+        return face_call(people.path, face_id, to)
+
+    # ------------------------------------------------------------ People (ADR 0017), phase 1: read only
+
+    @app.get("/api/people")
+    def people_status():
+        """The scan of every photo's faces (going on or the last one), how far it is, and the tree's numbers."""
+        con = store.con()
+        last = mdb.get_meta(con, "people_scan")
+        return {"scan": scanner.status(), "counts": people.counts(con), **people.summary(con),
+                "last_scan": json.loads(last) if last else None}
+
+    @app.post("/api/people/scan")
+    def people_scan(start: Optional[str] = Body(None, embed=True), end: Optional[str] = Body(None, embed=True),
+                    everything: bool = Body(False, embed=True), retry: bool = Body(False, embed=True)):
+        """Find the faces of the photos not analysed yet, in the background: those between start and end (YYYY,
+        YYYY-MM or YYYY-MM-DD) from the middle outwards, or every photo. The tree is built again when it ends."""
+        try:
+            scanner.start(start, end, everything, retry)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        except RuntimeError as err:
+            raise HTTPException(409 if scanner.status()["available"] else 503, str(err))
+        return people_status()
+
+    @app.post("/api/people/scan/stop")
+    def people_scan_stop():
+        """Stop the scan after the photo being analysed (what it found is kept; a new scan goes on from there)."""
+        scanner.stop(timeout=0.1)
+        return people_status()
+
+    @app.post("/api/people/tree")
+    def people_tree(link: float = Body(people.LINK, embed=True, ge=0, le=1),
+                    cohesion: float = Body(people.COHESION, embed=True, ge=-1, le=1)):
+        """Build the tree again from every face found so far (in the background: see GET /api/people)."""
+        try:
+            scanner.rebuild(link=link, cohesion=cohesion)
+        except RuntimeError as err:
+            raise HTTPException(409, str(err))
+        return people_status()
+
+    @app.get("/api/people/groups")
+    def people_groups(offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=500),
+                      min_size: int = Query(3, ge=2)):
+        """Groups of similar faces, largest first, each with a few representative faces."""
+        return people.groups(store.con(), offset, limit, min_size)
+
+    @app.get("/api/people/groups/{gid}")
+    def people_group(gid: int):
+        """A group's tree: every merge (the pair of faces that made it, their similarity, the mean similarity of the
+        two sides, size, dates) and every face."""
+        return face_call(people.group, gid)
+
+    @app.get("/api/people/ungrouped")
+    def people_ungrouped(offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=500)):
+        """Faces no other face is close enough to, best first."""
+        return people.ungrouped(store.con(), offset, limit)
 
     if (STATIC / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(STATIC), html=True), name="static")

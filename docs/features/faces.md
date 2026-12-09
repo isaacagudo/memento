@@ -2,7 +2,8 @@
 
 Status: M7: faces found, references chosen, and faces restored with them.
 Decisions: [ADR 0015](../adr/0015-faces-and-references-for-restoration.md) (faces and references),
-[ADR 0016](../adr/0016-faces-restored-with-their-references.md) (restoring with them).
+[ADR 0016](../adr/0016-faces-restored-with-their-references.md) (restoring with them). Every photo's faces, grouped
+by person, are in [people.md](people.md).
 
 ## What the user gets
 
@@ -40,7 +41,8 @@ faces runs in memento itself (NumPy, a base dependency), so `memento serve` need
 3. memento stores each face in `faces` in the photo's own orientation (before the user's rotation), with the face
    width in full-size pixels. Analysing a photo again (another rotation, or "Look for faces again") keeps the id of
    a face found at the same place (IoU > 0.4), so its decisions survive; a face no longer found is deleted unless
-   it carries a decision.
+   it carries a decision. A 112 px crop of each face, in the same orientation, is kept in
+   `<memento.db>.cache/faces/` for the People view (`GET /api/faces/<id>/thumb` turns it as the photo is shown).
 4. Suggestions for a face: the faces of the window except its own photo (a restored picture of the same photo is
    left out too: it is made from the same pixels). They are grouped by person (single link at cosine similarity
    0.363, SFace's same-person threshold); each person is compared with the face by the mean of its three best

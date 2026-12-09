@@ -36,6 +36,7 @@ photos because he cannot trust his memory. memento does the same with photos who
 | 📦 **A clean library** | `YYYY/MM/` by date, deduplicated, tags written with ExifTool and verified, RAW kept with a JPEG | M3 |
 | 🗺️ **Places** | GPS from photos of the same event, GPX tracks, a map, and optional plugins that read clues in the picture | M4 |
 | 🔎 **Weak photos found** | CLIP, run locally or on a faster machine, scores every photo: queues of blurry, bad quality and dim indoor photos, with your own yes / no in the viewer; for blurry ones the Restore panel starts with motion deblur ticked | M6 |
+| 👪 **People** | Every photo's faces grouped by person in a tree: each join shows the pair of faces that made it and how similar they are, and any face shows the chain of faces that brought it into its group. Confirming, naming and removing wrong faces next | 🚧 phase 1 |
 | 🪄 **Old photos restored** | Remove the smear of photos shaken during a long exposure, enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine. Turn sideways photos without touching the file, by hand or automatically from their faces, each turn undoable. Mark the faces that matter, pick better faces of the same person from nearby photos as references, and restore those faces with them | M7 |
 
 ## 🖼️ What it looks like
@@ -101,6 +102,11 @@ Optional automatic rotation: with the face detector (`memento models get yunet`,
 photos whose faces are sideways or upside down. Each turn can be undone in the viewer, and a whole run at once. See
 [ADR 0021](docs/adr/0021-automatic-rotation-from-faces.md).
 
+Optional People view: with the face models (`memento models get yunet sface`, or a worker), the **People** tab finds
+the faces of every photo, in a range of dates first if you like (or `memento people --scan --from 2004 --to 2006`),
+and groups similar faces in a tree you can browse; it only reads the photos and keeps small face crops in memento's
+cache. See [docs/features/people.md](docs/features/people.md).
+
 ## 🧭 How it works
 
 ```mermaid
@@ -147,6 +153,7 @@ flowchart LR
 | M5 | Desktop wrapper, Windows, translations | |
 | M6 | Optional photo analysis: weak photos and their marks, deblur suggested for blurry ones (local CLIP, optional model worker); subjects and similar pictures next | 🚧 |
 | M7 | Optional photo restoration from the viewer: remove motion blur, enlarge, restore faces, compare models (local models, optional model worker) | |
+| People | Faces of every photo grouped in a tree with the reason for each join; confirm, name, remove, search next | 🚧 |
 
 Details in [`docs/DESIGN.md`](docs/DESIGN.md#milestones).
 
@@ -155,7 +162,7 @@ Details in [`docs/DESIGN.md`](docs/DESIGN.md#milestones).
 | Document | What it covers |
 |---|---|
 | [docs/DESIGN.md](docs/DESIGN.md) | Overview: goals, principles, data model, architecture, local API, milestones |
-| [docs/features/](docs/features/) | One file per feature: dates, places, duplicates, interface, export, photo analysis, restoration, faces |
+| [docs/features/](docs/features/) | One file per feature: dates, places, duplicates, interface, export, photo analysis, restoration, faces, people |
 | [docs/adr/](docs/adr/) | Architecture decision records: what was decided and why |
 
 ## 🤝 Contributing

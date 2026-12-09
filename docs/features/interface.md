@@ -68,6 +68,12 @@ Not in M1: selections, batches and every view that changes something.
   "Leave it as it is". A photo you undo, or turn yourself, is never turned automatically again. Command line:
   `memento autorotate [--worker URL | --models DIR] [--all-cameras] [--suggest-only] [--again] [--limit N]`,
   `--list` and `--undo-run N`; it prints numbers only.
+- **People** ([people.md](people.md), [ADR 0017](../adr/0017-people-tree-of-similar-faces.md)). The **People** tab
+  finds the faces of every photo (optionally a range of dates first, from its middle outwards; *Stop* keeps what was
+  found) and shows the groups of similar faces as cards. A group opens as a tree: its core face, the faces that
+  joined one by one (weakest first) and the branches that joined, each with the pair of faces that made the join and
+  their similarity. A click on a face shows the chain of faces that brought it into the group, and opens its photo.
+  Read only for now: groups are numbered by size at each build.
 - **Restored photos** ([restore.md](restore.md)). A "✦ n" badge on the timeline marks photos with finished
   restorations, and the "✦ Restored" filter (filter bar, or "Your work → Restored" in the sidebar) shows only them.
   The **Restorations** tab lists the runs of every photo: pending ones in run order, then the latest finished.

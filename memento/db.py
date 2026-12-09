@@ -10,9 +10,10 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 8                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
+SCHEMA_VERSION = 9                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
                                    # 5: references used by a restoration run; 6: motion deblur of a run;
-                                   # 7: photo analysis with CLIP; 8: automatic rotation from faces)
+                                   # 7: photo analysis with CLIP; 8: automatic rotation from faces;
+                                   # 9: the tree of similar faces, People)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -194,6 +195,41 @@ CREATE TABLE IF NOT EXISTS face_refs (
     ref      INTEGER NOT NULL,
     added_at REAL,
     PRIMARY KEY (face, ref)
+);
+
+-- People (engines/people.py, ADR 0017): the tree that groups similar faces of the original photos. All three
+-- tables are derived from faces and rebuilt as a whole ('memento people --build', or after a scan); nothing in
+-- them is a decision. Each merge joins two branches and keeps the pair of faces that caused it: that pair, and
+-- the chain of such pairs between any two faces of a group, is why the faces are together.
+CREATE TABLE IF NOT EXISTS ppl_nodes (
+    id       INTEGER PRIMARY KEY,  -- merge number, in the order made (1: the most similar pair)
+    parent   INTEGER,              -- the merge that joined this branch to another; NULL: the top of its group
+    grp      INTEGER NOT NULL,     -- ppl_groups.id
+    a        INTEGER NOT NULL,     -- the pair of faces (faces.id), one on each side, whose similarity made it
+    b        INTEGER NOT NULL,
+    sim      REAL NOT NULL,        -- their cosine similarity (SFace)
+    cohesion REAL NOT NULL,        -- mean similarity between the faces of the two sides
+    size     INTEGER NOT NULL,     -- faces under it
+    first    TEXT,                 -- timeline dates of its oldest and newest photo
+    last     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ppl_nodes_grp ON ppl_nodes(grp);
+CREATE TABLE IF NOT EXISTS ppl_faces (
+    face  INTEGER PRIMARY KEY,     -- every face the tree considered
+    node  INTEGER,                 -- the merge that took it in; NULL: no other face is close enough
+    grp   INTEGER                  -- NULL: not grouped
+);
+CREATE INDEX IF NOT EXISTS idx_ppl_faces_grp ON ppl_faces(grp);
+CREATE TABLE IF NOT EXISTS ppl_groups (
+    id       INTEGER PRIMARY KEY,  -- numbered by size at each build: 1 is the largest
+    root     INTEGER NOT NULL,     -- its top ppl_nodes.id
+    size     INTEGER NOT NULL,
+    photos   INTEGER NOT NULL,
+    first    TEXT,
+    last     TEXT,
+    cohesion REAL,                 -- mean similarity between its faces
+    weakest  REAL,                 -- the lowest similarity of a pair that joined two of its branches
+    faces    TEXT                  -- JSON: a few representative face ids, best first
 );
 
 -- Photo analysis (engines/vision.py, ADR 0012, ADR 0019). Embeddings and the prompts' embeddings take time to
