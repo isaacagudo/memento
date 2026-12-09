@@ -14,7 +14,7 @@ from PIL import Image
 from memento import db as mdb
 from memento.api.app import create_app
 from memento.cli import main
-from memento.engines import faces as fx
+from memento.engines import faces as fx, rotations
 from memento.engines import people
 from memento.engines.faces import FaceIndex
 from memento.engines.restorations import Restorations
@@ -213,6 +213,12 @@ def test_scan_finds_every_face_without_filling_the_preview_cache(inventory, demo
     assert info["faces"] == 5 and info["groups"] == 2                           # A twice, C twice; B alone
     c = people.counts(con)
     assert c["faces"] == 5 and c["scanned"] == c["photos"] - c["failed"]
+    turned = todo[0]                                                            # a photo turned after the scan
+    rotations.put(con, turned, 1)
+    assert people.candidates(con) == [turned]                                   # is looked at again, as shown now
+    people.scan(con, index, [turned], log=lambda m: None)
+    assert people.candidates(con) == []
+    assert con.execute("SELECT rotation FROM face_scans WHERE hash = ? AND job = 0", (turned,)).fetchone()[0] == 1
 
 
 def test_scan_waits_for_restorations(inventory, demo, monkeypatch):
