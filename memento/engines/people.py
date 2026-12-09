@@ -52,20 +52,32 @@ MAX_ROLL = 30.0         # degrees of the eye line: more is a face lying down or 
 MAX_YAW = 0.45          # nose offset along the eye line: more is a face in profile
 
 
-def left_out(score, px, width, height, sharpness, yaw, roll):
-    """Why a face is not compared (None: it is)."""
+GATE = {"min_score": MIN_SCORE, "min_px": MIN_PX, "min_sharpness": MIN_SHARPNESS, "max_roll": MAX_ROLL,
+        "max_yaw": MAX_YAW}
+REASONS = ("sideways", "tilted", "unsure", "small", "blurred or dark", "profile")
+
+
+def analysed_px(px, width, height):
+    """Face width in the picture analysed (the preview, at most 1,600 px on its longest side)."""
+    side = max(width or 0, height or 0)
+    return None if px is None else px * (min(1.0, 1600 / side) if side else 1.0)
+
+
+def left_out(score, px, width, height, sharpness, yaw, roll, gate=None):
+    """Why a face is not compared (None: it is). gate: thresholds other than GATE's."""
+    g = dict(GATE, **(gate or {}))
     if roll is not None and 45 < abs(roll) < 135:
         return "sideways"            # its photo needs turning (memento autorotate)
-    if roll is not None and abs(roll) > MAX_ROLL:
+    if roll is not None and abs(roll) > g["max_roll"]:
         return "tilted"
-    if score is not None and score < MIN_SCORE:
+    if score is not None and score < g["min_score"]:
         return "unsure"
-    side = max(width or 0, height or 0)
-    if px is not None and px * (min(1.0, 1600 / side) if side else 1.0) < MIN_PX:
+    apx = analysed_px(px, width, height)
+    if apx is not None and apx < g["min_px"]:
         return "small"
-    if sharpness is not None and sharpness < MIN_SHARPNESS:
+    if sharpness is not None and sharpness < g["min_sharpness"]:
         return "blurred or dark"
-    if yaw is not None and abs(yaw) > MAX_YAW:
+    if yaw is not None and abs(yaw) > g["max_yaw"]:
         return "profile"
     return None
 
@@ -213,7 +225,7 @@ def scan(con, index, todo, progress=None, stop=None, wait=None, log=print):
 
 # ---- the tree ----
 
-def _load(con):
+def _load(con, gate=None):
     """Faces of the original photos that can be compared: ids, unit vectors, photo, day key, date, quality."""
     import numpy as np
 
@@ -223,7 +235,8 @@ def _load(con):
     out = collections.Counter()
     kept = []
     for r in rows:
-        why = left_out(r[9], r[3], r[10], r[11], r[4], r[5], r[6]) if r[2] and len(r[2]) == 512 else "no vector"
+        why = left_out(r[9], r[3], r[10], r[11], r[4], r[5], r[6], gate) if r[2] and len(r[2]) == 512 \
+            else "no vector"
         if why:
             out[why] += 1
         else:
@@ -273,12 +286,25 @@ def _neighbours(vecs, pid, did, link):
     return [(int(k // n), int(k % n), float(v)) for k, v in zip(keys[order], sims[order])]
 
 
-def build(con, link=LINK, cohesion=COHESION, log=None):
-    """Rebuild the tree from every face of the original photos (replacing the last one). Returns its numbers."""
+def settings(con):
+    """The link, cohesion and gate of the last tree (the defaults without one): a scan builds the tree again with
+    them, so thresholds tried by hand stay until changed."""
+    info = tree_info(con) or {}
+    return {"link": info.get("link", LINK), "cohesion": info.get("cohesion", COHESION),
+            "gate": dict(GATE, **info.get("gate", {}))}
+
+
+def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
+    """Rebuild the tree from every face of the original photos (replacing the last one). Returns its numbers.
+    gate: thresholds of the faces that can be compared, other than GATE's."""
     import numpy as np
 
     t0 = time.time()
-    ids, vecs, pid, did, meta, out = _load(con)
+    gate = dict(GATE, **(gate or {}))
+    unknown = set(gate) - set(GATE)
+    if unknown:
+        raise ValueError("unknown thresholds: %s" % ", ".join(sorted(unknown)))
+    ids, vecs, pid, did, meta, out = _load(con, gate)
     n = len(ids)
     edges = _neighbours(vecs, pid, did, link)
     parent = list(range(n))
@@ -364,7 +390,7 @@ def build(con, link=LINK, cohesion=COHESION, log=None):
                     "VALUES (:id, :root, :size, :photos, :first, :last, :cohesion, :weakest, :faces)",
                     [dict(g, faces=json.dumps(g["faces"])) for g in groups])
     info = {"built": time.time(), "faces": n, "groups": len(groups), "grouped": sum(g["size"] for g in groups),
-            "pairs": len(edges), "refused": dict(refused), "link": link, "cohesion": cohesion, "left_out": out,
+            "pairs": len(edges), "refused": dict(refused), "link": link, "cohesion": cohesion, "gate": gate, "left_out": out,
             "last_face": con.execute("SELECT MAX(id) FROM main.faces").fetchone()[0] or 0,
             "seconds": round(time.time() - t0, 2)}
     mdb.set_meta(con, "people_tree", json.dumps(info))
@@ -384,6 +410,7 @@ def tree_info(con):
         info["new_faces"] = con.execute("SELECT COUNT(*) FROM main.faces WHERE job = 0 AND id > ?",
                                         (info.get("last_face", 0),)).fetchone()[0]
         info.setdefault("left_out", {})
+        info["gate"] = dict(GATE, **info.get("gate", {}))
     return info
 
 
@@ -485,6 +512,40 @@ def ungrouped(con, offset=0, limit=60):
     return {"total": len(info), "items": info[offset:offset + limit]}
 
 
+LEFT_OUT_VALUE = {      # what each reason is measured by, and which faces are nearest to coming in (first)
+    "sideways": ("roll", lambda v: abs(abs(v) - 90)),
+    "tilted": ("roll", lambda v: abs(v)),
+    "unsure": ("score", lambda v: -v),
+    "small": ("px", lambda v: -v),
+    "blurred or dark": ("sharpness", lambda v: -v),
+    "profile": ("yaw", lambda v: abs(v)),
+}
+
+
+def left_out_faces(con, reason, offset=0, limit=60, worst=False):
+    """Faces the last tree left out for one reason, with the value that left them out: those nearest to the
+    threshold first (worst=True: the poorest first), to judge whether the threshold is right."""
+    if reason not in LEFT_OUT_VALUE:
+        raise ValueError("reasons are: %s" % ", ".join(REASONS))
+    gate = settings(con)["gate"]
+    key, order = LEFT_OUT_VALUE[reason]
+    found = []
+    for r in con.execute(
+            "SELECT f.id, f.score, f.px, a.width, a.height, f.sharpness, f.yaw, f.roll FROM main.faces f "
+            "JOIN main.cat_assets a ON a.hash = f.hash WHERE f.job = 0 AND length(f.embedding) = 512"):
+        if left_out(r[1], r[2], r[3], r[4], r[5], r[6], r[7], gate) == reason:
+            value = {"roll": r[7], "score": r[1], "px": analysed_px(r[2], r[3], r[4]), "sharpness": r[5],
+                     "yaw": r[6]}[key]
+            found.append((order(value), r[0], value))
+    found.sort(reverse=worst)
+    page = found[offset:offset + limit]
+    info = _faces_info(con, [f[1] for f in page])
+    items = [dict(info[f[1]], value=round(f[2], 3)) for f in page if f[1] in info]
+    threshold = {"sideways": None, "tilted": gate["max_roll"], "unsure": gate["min_score"], "small": gate["min_px"],
+                 "blurred or dark": gate["min_sharpness"], "profile": gate["max_yaw"]}[reason]
+    return {"reason": reason, "measure": key, "threshold": threshold, "total": len(found), "items": items}
+
+
 def summary(con):
     """Numbers only, for the command line and the view's header."""
     info = tree_info(con)
@@ -575,7 +636,7 @@ class Scanner:
             if stats["done"]:
                 self.building = True
                 try:
-                    self.last["tree"] = build(con)
+                    self.last["tree"] = build(con, **settings(con))
                 finally:
                     self.building = False
         except Exception as err:  # noqa: BLE001  model or worker: shown in the interface

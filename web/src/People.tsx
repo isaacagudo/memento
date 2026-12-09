@@ -6,10 +6,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   faceThumbUrl,
+  LeftOut,
   PathStep,
   peopleApi,
   PeopleGroup,
   PeopleGroupDetail,
+  PeopleGate,
   PeopleNode,
   PeopleStatus,
   PersonFace,
@@ -151,7 +153,15 @@ function ScanPanel({ st, onChange }: { st: PeopleStatus; onChange: (s: PeopleSta
   );
 }
 
-function TreeLine({ st, onChange }: { st: PeopleStatus; onChange: (s: PeopleStatus) => void }) {
+function TreeLine({
+  st,
+  onChange,
+  onReason,
+}: {
+  st: PeopleStatus;
+  onChange: (s: PeopleStatus) => void;
+  onReason: (r: string) => void;
+}) {
   const t = st.tree;
   const [error, setError] = useState("");
   const rebuild = () => {
@@ -163,13 +173,26 @@ function TreeLine({ st, onChange }: { st: PeopleStatus; onChange: (s: PeopleStat
       {st.scan.building
         ? "Building the tree…"
         : t
-          ? `Tree of ${count(t.faces)} faces, built ${new Date(t.built * 1000).toLocaleString()}: ${count(st.groups)} groups, ${count(t.faces - t.grouped)} faces alone. ` +
-            (Object.keys(t.left_out ?? {}).length
-              ? `Left out, too poor to compare: ${Object.entries(t.left_out)
-                  .map(([k, n]) => `${count(n)} ${k}`)
-                  .join(", ")}. `
-              : "")
+          ? `Tree of ${count(t.faces)} faces, built ${new Date(t.built * 1000).toLocaleString()}: ${count(st.groups)} groups, ${count(t.faces - t.grouped)} faces alone. `
           : "No tree yet. "}
+      {!st.scan.building && t && Object.keys(t.left_out ?? {}).length > 0 && (
+        <>
+          Left out, too poor to compare:{" "}
+          {Object.entries(t.left_out).map(([k, n], i) => (
+            <span key={k}>
+              {i > 0 && ", "}
+              {k === "no vector" ? (
+                `${count(n)} ${k}`
+              ) : (
+                <button className="link small" onClick={() => onReason(k)} title="See these faces">
+                  {count(n)} {k}
+                </button>
+              )}
+            </span>
+          ))}
+          .{" "}
+        </>
+      )}
       {!st.scan.building && st.counts.faces > 0 && (
         <button className="link small" onClick={rebuild}>
           {t?.new_faces ? `Build it again with the ${count(t.new_faces)} new faces` : t ? "Build it again" : "Build it"}
@@ -429,6 +452,117 @@ interface Props {
   onOpen: (h: string) => void;
 }
 
+const GATE_OF: Record<string, { key: keyof PeopleGate; label: string; step: number }> = {
+  tilted: { key: "max_roll", label: "Let in faces tilted up to (degrees)", step: 5 },
+  unsure: { key: "min_score", label: "Let in faces the detector is at least this sure of", step: 0.05 },
+  small: { key: "min_px", label: "Let in faces at least this wide (px in the analysed picture)", step: 4 },
+  "blurred or dark": { key: "min_sharpness", label: "Let in faces at least this sharp", step: 5 },
+  profile: { key: "max_yaw", label: "Let in faces turned up to (yaw)", step: 0.05 },
+};
+
+const MEASURE: Record<string, (v: number) => string> = {
+  score: (v) => `score ${v.toFixed(2)}`,
+  px: (v) => `${Math.round(v)} px`,
+  sharpness: (v) => `sharpness ${v.toFixed(0)}`,
+  yaw: (v) => `yaw ${v.toFixed(2)}`,
+  roll: (v) => `${Math.round(v)}°`,
+};
+
+function LeftOutPanel({
+  reason,
+  st,
+  onClose,
+  onChange,
+  onOpen,
+}: {
+  reason: string;
+  st: PeopleStatus;
+  onClose: () => void;
+  onChange: (s: PeopleStatus) => void;
+  onOpen: (hash: string) => void;
+}) {
+  const [worst, setWorst] = useState(false);
+  const [list, setList] = useState<LeftOut | null>(null);
+  const [error, setError] = useState("");
+  const gate = GATE_OF[reason];
+  const [value, setValue] = useState<string>(
+    gate && st.tree ? String(st.tree.gate[gate.key]) : "",
+  );
+  const built = st.tree?.built ?? 0;
+  useEffect(() => {
+    setList(null);
+    peopleApi.leftOut(reason, 0, PAGE * 2, worst).then(setList, (e) => setError(String(e)));
+  }, [reason, worst, built]);
+  useEffect(() => {
+    if (gate && st.tree) setValue(String(st.tree.gate[gate.key]));
+  }, [reason, built]); // eslint-disable-line react-hooks/exhaustive-deps
+  const more = () => {
+    if (!list) return;
+    peopleApi
+      .leftOut(reason, list.items.length, PAGE * 2, worst)
+      .then((l) => setList({ ...l, items: [...list.items, ...l.items] }), (e) => setError(String(e)));
+  };
+  const rebuild = () => {
+    const v = Number(value);
+    if (!gate || !Number.isFinite(v)) return;
+    setError("");
+    peopleApi.rebuild({ [gate.key]: v }).then(onChange, (e) => setError(String(e)));
+  };
+  return (
+    <section className="pleftout">
+      <p>
+        <b>
+          {list ? count(list.total) : "…"} faces left out: {reason}
+        </b>{" "}
+        <button className="link small" onClick={onClose}>
+          Close
+        </button>
+      </p>
+      <p className="muted small">
+        {reason === "sideways"
+          ? "Their photos need turning first: they come in once turned (Turn sideways photos by their faces)."
+          : `${worst ? "The poorest first" : "Those nearest to coming in first"}, each with the value that left it out.`}{" "}
+        <button className="link small" onClick={() => setWorst((w) => !w)}>
+          {worst ? "Nearest to coming in first" : "Poorest first"}
+        </button>
+      </p>
+      {gate && st.tree && (
+        <p className="small">
+          <label>
+            {gate.label}:{" "}
+            <input
+              type="number"
+              step={gate.step}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              style={{ width: "6em" }}
+            />
+          </label>{" "}
+          <button className="link small" onClick={rebuild} disabled={st.scan.building}>
+            {st.scan.building ? "Building…" : "Build the tree again with this"}
+          </button>
+        </p>
+      )}
+      {error && <p className="flag small">{error}</p>}
+      {list && (
+        <div className="psingles">
+          {list.items.map((f) => (
+            <figure key={f.id} className="pleft">
+              <Face f={f} onClick={() => onOpen(f.hash)} title="Open its photo" />
+              <figcaption className="muted small">{MEASURE[list.measure]?.(f.value) ?? f.value}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+      {list && list.items.length < list.total && (
+        <button className="more" onClick={more}>
+          More faces
+        </button>
+      )}
+    </section>
+  );
+}
+
 export function People({ group, onGroup, onOpen }: Props) {
   const [st, setSt] = useState<PeopleStatus | null>(null);
   const [stamp, setStamp] = useState(0);
@@ -437,6 +571,7 @@ export function People({ group, onGroup, onOpen }: Props) {
   const [groups, setGroups] = useState<{ total: number; smaller: number; items: PeopleGroup[] } | null>(null);
   const [alone, setAlone] = useState<{ total: number; items: PersonFace[] } | null>(null);
   const [showAlone, setShowAlone] = useState(false);
+  const [reason, setReason] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -483,10 +618,13 @@ export function People({ group, onGroup, onOpen }: Props) {
             join, the pair of faces that made it and how similar they are. Nothing is decided yet: groups are
             numbered by size and change when the tree is built again.
           </p>
-          <TreeLine st={st} onChange={setSt} />
+          <TreeLine st={st} onChange={setSt} onReason={setReason} />
         </div>
       </header>
       <ScanPanel st={st} onChange={setSt} />
+      {reason && (
+        <LeftOutPanel reason={reason} st={st} onClose={() => setReason(null)} onChange={setSt} onOpen={onOpen} />
+      )}
       {groups && (
         <>
           <p className="muted small">

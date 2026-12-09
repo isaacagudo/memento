@@ -557,11 +557,22 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         return people_status()
 
     @app.post("/api/people/tree")
-    def people_tree(link: float = Body(people.LINK, embed=True, ge=0, le=1),
-                    cohesion: float = Body(people.COHESION, embed=True, ge=-1, le=1)):
-        """Build the tree again from every face found so far (in the background: see GET /api/people)."""
+    def people_tree(link: Optional[float] = Body(None, embed=True, ge=0, le=1),
+                    cohesion: Optional[float] = Body(None, embed=True, ge=-1, le=1),
+                    gate: Optional[dict] = Body(None, embed=True)):
+        """Build the tree again from every face found so far (in the background: see GET /api/people). What is not
+        given stays as in the last tree: link, cohesion, and the gate's thresholds (people.GATE)."""
+        params = people.settings(store.con())
+        if link is not None:
+            params["link"] = link
+        if cohesion is not None:
+            params["cohesion"] = cohesion
+        if gate:
+            if set(gate) - set(people.GATE) or not all(isinstance(v, (int, float)) for v in gate.values()):
+                raise HTTPException(422, "the gate's thresholds are: %s" % ", ".join(people.GATE))
+            params["gate"] = dict(params["gate"], **gate)
         try:
-            scanner.rebuild(link=link, cohesion=cohesion)
+            scanner.rebuild(**params)
         except RuntimeError as err:
             raise HTTPException(409, str(err))
         return people_status()
@@ -582,6 +593,16 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
     def people_ungrouped(offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=500)):
         """Faces no other face is close enough to, best first."""
         return people.ungrouped(store.con(), offset, limit)
+
+    @app.get("/api/people/left-out")
+    def people_left_out(reason: str, offset: int = Query(0, ge=0), limit: int = Query(60, ge=1, le=500),
+                        worst: bool = False):
+        """Faces the tree left out for one reason, those nearest to coming in first (worst: the poorest first),
+        each with the value that left it out."""
+        try:
+            return people.left_out_faces(store.con(), reason, offset, limit, worst)
+        except ValueError as err:
+            raise HTTPException(422, str(err))
 
     if (STATIC / "index.html").is_file():
         app.mount("/", StaticFiles(directory=str(STATIC), html=True), name="static")

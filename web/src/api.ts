@@ -601,6 +601,7 @@ export interface PeopleStatus {
     grouped: number;
     new_faces: number;
     left_out: Record<string, number>; // faces too poor to compare, by reason
+    gate: PeopleGate; // the thresholds of the faces compared
     link: number;
     cohesion: number;
     seconds: number;
@@ -610,6 +611,26 @@ export interface PeopleStatus {
   strength: Partial<Record<Strength, number>>;
   largest: number;
   last_scan: { start: string | null; end: string | null; everything: boolean } | null;
+}
+
+export interface PeopleGate {
+  min_score: number;
+  min_px: number;
+  min_sharpness: number;
+  max_roll: number;
+  max_yaw: number;
+}
+
+export interface LeftOutFace extends PersonFace {
+  value: number; // what left it out: its score, width, sharpness, yaw or roll
+}
+
+export interface LeftOut {
+  reason: string;
+  measure: string;
+  threshold: number | null;
+  total: number;
+  items: LeftOutFace[];
 }
 
 export interface PathStep extends PersonFace {
@@ -629,7 +650,12 @@ export const peopleApi = {
   scan: (start: string, end: string, everything: boolean, retry: boolean) =>
     post<PeopleStatus>("/api/people/scan", { start: start || null, end: end || null, everything, retry }),
   stop: () => post<PeopleStatus>("/api/people/scan/stop", {}),
-  rebuild: () => post<PeopleStatus>("/api/people/tree", {}),
+  rebuild: (gate?: Partial<PeopleGate>) => post<PeopleStatus>("/api/people/tree", gate ? { gate } : {}),
+  leftOut: (reason: string, offset: number, limit: number, worst: boolean) =>
+    get<LeftOut>(
+      "/api/people/left-out",
+      new URLSearchParams({ reason, offset: String(offset), limit: String(limit), worst: String(worst) }),
+    ),
   groups: (offset: number, limit: number, minSize: number) =>
     get<{ total: number; smaller: number; items: PeopleGroup[] }>(
       "/api/people/groups",

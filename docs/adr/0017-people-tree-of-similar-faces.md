@@ -39,7 +39,9 @@ looks like B and B like C, so A and C end up together.
    detections, dark faces on black backgrounds and faces lying down would make groups of their own. Left out,
    counted by reason: sideways (the photo needs turning), tilted or upside down (eye line over 30°), detector score
    under 0.8, under 32 px wide in the analysed picture, sharpness under 15 (blurred or dark), and profiles (yaw
-   over 0.45). Animals that pass these checks are left for the review (phase 2).
+   over 0.45). These thresholds are first guesses: the view shows the faces left out for each reason, nearest to
+   the threshold first, and can build the tree again with another threshold, which then stays. Animals that pass
+   these checks are left for the review (phase 2).
 3. **Why a face is there.** Each merge keeps the pair of faces that made it, their similarity, the cohesion of the
    two sides, the size and the dates (`ppl_nodes`). The merges of a group link all its faces with pairs, so between
    any two faces there is one chain of pairs: the **path** of a face to the group's most typical face. A merge is

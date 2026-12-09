@@ -144,6 +144,19 @@ def test_poor_faces_are_left_out(tmp_path):
     assert info["faces"] == 3 and info["left_out"] == {"sideways": 1, "tilted": 1, "small": 2, "unsure": 1,
                                                         "blurred or dark": 1, "profile": 1}
     assert con.execute("SELECT 1 FROM ppl_faces WHERE face = ?", (big,)).fetchone() is None
+    # each reason can be looked at, nearest to coming in first, with what left the face out
+    small = people.left_out_faces(con, "small")
+    assert small["total"] == 2 and small["threshold"] == 32 and [round(f["value"]) for f in small["items"]] == [20, 11]
+    assert [round(f["value"]) for f in people.left_out_faces(con, "small", worst=True)["items"]] == [11, 20]
+    assert people.left_out_faces(con, "unsure")["items"][0]["value"] == 0.7
+    with pytest.raises(ValueError):
+        people.left_out_faces(con, "ugly")
+    # a looser threshold lets them in, and stays for the next build (a scan builds with it)
+    info = people.build(con, **dict(people.settings(con), gate={"min_px": 16, "min_score": 0.6}))
+    assert info["left_out"]["small"] == 1 and "unsure" not in info["left_out"] and info["faces"] == 5
+    assert people.settings(con)["gate"] == dict(people.GATE, min_px=16, min_score=0.6)
+    with pytest.raises(ValueError):
+        people.build(con, gate={"min_size": 3})
     # faces found after the build: the tree says it is behind
     _add(con, "later", v)
     con.commit()
@@ -292,12 +305,23 @@ def test_people_view_from_scan_to_path(inventory, client):
     assert r.status_code == 200
     st = _idle(c)
     assert st["groups"] in (0, 2) and st["tree"]["cohesion"] == 0.99
+    r = c.post("/api/people/tree", json={"gate": {"min_px": 8}})
+    assert r.status_code == 200
+    st = _idle(c)
+    assert st["tree"]["gate"]["min_px"] == 8 and st["tree"]["cohesion"] == 0.99       # the rest as it was
+    assert c.post("/api/people/tree", json={"gate": {"size": 8}}).status_code == 422
+    assert c.get("/api/people/left-out", params={"reason": "small"}).json()["total"] == 0
+    assert c.get("/api/people/left-out", params={"reason": "ugly"}).status_code == 422
 
 
 def test_people_command_prints_numbers(inventory, demo, capsys):
     main(["people", "--db", demo, "--build"])
     out = capsys.readouterr().out
     assert "Tree of 0 faces" in out and "Faces: 0." in out
+    main(["people", "--db", demo, "--build", "--min-score", "0.7"])
+    assert "detector score >= 0.70" in capsys.readouterr().out
+    main(["people", "--db", demo, "--build"])
+    assert "detector score >= 0.70" in capsys.readouterr().out                     # kept until changed
     with pytest.raises(SystemExit):
         main(["people", "--db", demo, "--scan", "--from", "2019/01"])
 

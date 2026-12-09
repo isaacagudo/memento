@@ -502,7 +502,14 @@ def cmd_people(args):
             print("Analysed %d photos in %.0f s: %d faces, %d could not be read."
                   % (stats["done"], stats["seconds"], stats["faces"], stats["failed"]))
     if args.scan or args.build:
-        info = people.build(con, link=args.link, cohesion=args.cohesion)
+        params = people.settings(con)
+        for k in ("link", "cohesion"):
+            if getattr(args, k) is not None:
+                params[k] = getattr(args, k)
+        for k in people.GATE:
+            if getattr(args, k) is not None:
+                params["gate"][k] = getattr(args, k)
+        info = people.build(con, **params)
         print("Tree of %d faces built in %.1f s: %d groups (%d faces), %d alone. Merges refused: %s."
               % (info["faces"], info["seconds"], info["groups"], info["grouped"], info["faces"] - info["grouped"],
                  ", ".join("%s %d" % kv for kv in sorted(info["refused"].items())) or "none"))
@@ -521,6 +528,11 @@ def cmd_people(args):
         out = s["tree"]["left_out"]
         if out:
             print("Faces left out of the tree: %s." % ", ".join("%s %d" % kv for kv in sorted(out.items())))
+        g = s["tree"]["gate"]
+        print("Thresholds: link %.2f, cohesion %.2f; faces with detector score >= %.2f, >= %g px wide, sharpness >= "
+              "%g, tilt <= %g degrees, yaw <= %.2f (People tab: the faces left out, by reason)."
+              % (s["tree"]["link"], s["tree"]["cohesion"], g["min_score"], g["min_px"], g["min_sharpness"],
+                 g["max_roll"], g["max_yaw"]))
         if out.get("sideways"):
             print("Sideways faces come in once their photos are turned (memento autorotate).")
         if s["tree"]["new_faces"]:
@@ -684,9 +696,15 @@ def main(argv=None):
     p.add_argument("--retry", action="store_true", help="try again the photos that could not be read")
     p.add_argument("--limit", type=int, default=0, help="analyse at most this many photos (a trial run)")
     p.add_argument("--build", action="store_true", help="only build the tree again from the faces found")
-    p.add_argument("--link", type=float, default=0.25, help="least similarity of a pair that joins (default 0.25)")
-    p.add_argument("--cohesion", type=float, default=0.30,
-                   help="least mean similarity between two branches that join (default 0.30)")
+    kept = " until changed (then as the last tree)"
+    p.add_argument("--link", type=float, help="least similarity of a pair that joins: 0.25" + kept)
+    p.add_argument("--cohesion", type=float,
+                   help="least mean similarity between two branches that join: 0.30" + kept)
+    p.add_argument("--min-score", type=float, help="faces in the tree: least detector score, 0.80" + kept)
+    p.add_argument("--min-px", type=float, help="faces in the tree: least width in the analysed picture, 32" + kept)
+    p.add_argument("--min-sharpness", type=float, help="faces in the tree: least sharpness, 15" + kept)
+    p.add_argument("--max-roll", type=float, help="faces in the tree: most tilt of the eyes in degrees, 30" + kept)
+    p.add_argument("--max-yaw", type=float, help="faces in the tree: most turn towards a profile, 0.45" + kept)
     p.add_argument("--worker", metavar="URL", help="find the faces on a model worker, e.g. http://192.168.64.1:8766")
     p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
                    help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)

@@ -128,7 +128,7 @@ rotation adds `autorotate` to `/api/summary` and `/api/assets/<hash>`, `PUT /api
 (`{"action": "undo" | "accept"}`), `/api/autorotate` (`GET` status and runs, `POST` start a run),
 `/api/autorotate/runs/<id>/undo` (`POST`), and the `turned_by_faces` and `check_rotation` queues
 ([ADR 0021](adr/0021-automatic-rotation-from-faces.md)). People adds `/api/people` (`GET`), `/api/people/scan`
-(`POST`, and `/stop`), `/api/people/tree` (`POST`), `/api/people/groups` and `/groups/<id>`, `/api/people/ungrouped`,
+(`POST`, and `/stop`), `/api/people/tree` (`POST`), `/api/people/groups` and `/groups/<id>`, `/api/people/ungrouped`, `/api/people/left-out`,
 and `/api/faces/<id>/path` and `/thumb` (all `GET`) ([ADR 0017](adr/0017-people-tree-of-similar-faces.md)).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,

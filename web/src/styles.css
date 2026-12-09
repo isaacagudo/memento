@@ -377,6 +377,9 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
 .ppath { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .pstep { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; }
 .palone { margin-top: 18px; }
+.pleftout { margin: 12px 0 18px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.pleft { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.pleft figcaption { font-size: 11px; }
 @media (prefers-color-scheme: dark) {
   .strength.sure { background: #1f3a27; color: #8fd6a3; }
   .strength.probable { background: #3b3216; color: #e8c766; }

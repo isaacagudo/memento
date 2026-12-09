@@ -21,11 +21,16 @@ Decision: [ADR 0017](../adr/0017-people-tree-of-similar-faces.md). Builds on [fa
   shows as a chain through the years between.
 - **Faces alone.** The faces no other face is close enough to, best first: someone seen once, or a small or blurred
   face that is better alone than in the wrong group.
+- **Faces left out.** Each reason in the tree's line (unsure, small, blurred or dark, profile, tilted, sideways)
+  opens its faces, those nearest to coming in first (or the poorest first), each with the value that left it out.
+  A field there sets that threshold and builds the tree again, so the owner judges each threshold by eye.
 
 Command line, numbers only: `memento people --scan [--from DATE] [--to DATE] [--all] [--retry] [--limit N]
-[--worker URL | --models DIR]`, `memento people --build [--link 0.25] [--cohesion 0.30]`, and `memento people`
+[--worker URL | --models DIR]`, `memento people --build [--link 0.25] [--cohesion 0.30] [--min-score 0.8] [--min-px 32] [--min-sharpness 15]
+[--max-roll 30] [--max-yaw 0.45]`, and `memento people`
 for the counts (photos analysed, faces, groups by size and by their weakest join, the five largest groups with
-their mean similarity, and the faces left out of the tree by reason).
+their mean similarity, the faces left out of the tree by reason, and the thresholds). Thresholds stay as the last
+tree had them until changed, from the command line or the view, and a scan builds the tree with them.
 
 ## How it works
 
@@ -54,7 +59,9 @@ their mean similarity, and the faces left out of the tree by reason).
 
 API: `GET /api/people` (scan status and progress, counts, tree numbers), `POST /api/people/scan`
 (`{"start", "end", "everything", "retry"}`), `POST /api/people/scan/stop`, `POST /api/people/tree`
-(`{"link", "cohesion"}`, in the background), `GET /api/people/groups?offset=&limit=&min_size=`,
+(`{"link", "cohesion", "gate": {"min_score", "min_px", "min_sharpness", "max_roll", "max_yaw"}}`, what is not
+given as in the last tree, in the background), `GET /api/people/left-out?reason=&offset=&limit=&worst=`,
+`GET /api/people/groups?offset=&limit=&min_size=`,
 `GET /api/people/groups/<id>` (every merge and face), `GET /api/people/ungrouped`, `GET /api/faces/<id>/path`,
 `GET /api/faces/<id>/thumb`.
 
