@@ -27,7 +27,7 @@ from . import rotations
 log = logging.getLogger("memento.people")
 
 LINK = fx.POSSIBLE      # 0.25: a pair of faces less similar than this never joins two branches
-COHESION = 0.20         # two branches join only if their faces are, on average, at least this similar
+COHESION = 0.30         # two branches join only if their faces are, on average, at least this similar
 SURE = 0.50             # a merge this similar is "sure"; from fx.SAME (0.363) "probable"; below, "doubtful"
 K_NEAR = 10             # neighbours of each face: its most similar faces anywhere,
 K_OTHER = 10            # and on other days (else a person's many faces of one party hide those of other years)
@@ -42,11 +42,32 @@ def strength(sim):
     return "sure" if sim >= SURE else "probable" if sim >= fx.SAME else "doubtful"
 
 
-SIDEWAYS_SQL = "f.roll IS NOT NULL AND ABS(f.roll) > 45 AND ABS(f.roll) < 135"
+# Faces the tree compares. A poor face's identity vector says little about who it is, and poor faces look alike
+# to each other: false detections (a wheel, an animal), dark faces on black backgrounds and faces lying down end up
+# in groups of their own. They are left out of the tree, counted by reason.
+MIN_SCORE = 0.80        # detector confidence (faces are kept from 0.6)
+MIN_PX = 32             # face width in the analysed picture (at most 1,600 px on its longest side)
+MIN_SHARPNESS = 15.0    # Laplacian variance of the aligned face: lower is a blurred or very dark face
+MAX_ROLL = 30.0         # degrees of the eye line: more is a face lying down or upside down
+MAX_YAW = 0.45          # nose offset along the eye line: more is a face in profile
 
 
-def _sideways(roll):
-    return roll is not None and 45 < abs(roll) < 135
+def left_out(score, px, width, height, sharpness, yaw, roll):
+    """Why a face is not compared (None: it is)."""
+    if roll is not None and 45 < abs(roll) < 135:
+        return "sideways"            # its photo needs turning (memento autorotate)
+    if roll is not None and abs(roll) > MAX_ROLL:
+        return "tilted"
+    if score is not None and score < MIN_SCORE:
+        return "unsure"
+    side = max(width or 0, height or 0)
+    if px is not None and px * (min(1.0, 1600 / side) if side else 1.0) < MIN_PX:
+        return "small"
+    if sharpness is not None and sharpness < MIN_SHARPNESS:
+        return "blurred or dark"
+    if yaw is not None and abs(yaw) > MAX_YAW:
+        return "profile"
+    return None
 
 
 def date_range(start=None, end=None):
@@ -197,9 +218,17 @@ def _load(con):
     import numpy as np
 
     rows = con.execute(
-        "SELECT f.id, f.hash, f.embedding, f.px, f.sharpness, f.yaw, f.roll, a.date, a.day FROM main.faces f "
-        "JOIN main.cat_assets a ON a.hash = f.hash WHERE f.job = 0 ORDER BY f.id").fetchall()
-    rows = [r for r in rows if not _sideways(r[6]) and r[2] and len(r[2]) == 512]
+        "SELECT f.id, f.hash, f.embedding, f.px, f.sharpness, f.yaw, f.roll, a.date, a.day, f.score, a.width, "
+        "a.height FROM main.faces f JOIN main.cat_assets a ON a.hash = f.hash WHERE f.job = 0 ORDER BY f.id").fetchall()
+    out = collections.Counter()
+    kept = []
+    for r in rows:
+        why = left_out(r[9], r[3], r[10], r[11], r[4], r[5], r[6]) if r[2] and len(r[2]) == 512 else "no vector"
+        if why:
+            out[why] += 1
+        else:
+            kept.append(r)
+    rows = kept
     ids = [r[0] for r in rows]
     vecs = np.stack([np.frombuffer(r[2], np.float32) for r in rows]) if rows else np.zeros((0, 128), np.float32)
     photo = {h: i for i, h in enumerate(sorted({r[1] for r in rows}))}
@@ -207,7 +236,7 @@ def _load(con):
     pid = np.array([photo[r[1]] for r in rows], np.int64)
     did = np.array([day.setdefault(r[8] or "?" + r[1], len(day)) for r in rows], np.int64)
     meta = [{"hash": r[1], "date": r[7], "quality": fx.quality(r[3], r[4], r[5])} for r in rows]
-    return ids, vecs, pid, did, meta
+    return ids, vecs, pid, did, meta, dict(out)
 
 
 def _neighbours(vecs, pid, did, link):
@@ -249,7 +278,7 @@ def build(con, link=LINK, cohesion=COHESION, log=None):
     import numpy as np
 
     t0 = time.time()
-    ids, vecs, pid, did, meta = _load(con)
+    ids, vecs, pid, did, meta, out = _load(con)
     n = len(ids)
     edges = _neighbours(vecs, pid, did, link)
     parent = list(range(n))
@@ -335,7 +364,8 @@ def build(con, link=LINK, cohesion=COHESION, log=None):
                     "VALUES (:id, :root, :size, :photos, :first, :last, :cohesion, :weakest, :faces)",
                     [dict(g, faces=json.dumps(g["faces"])) for g in groups])
     info = {"built": time.time(), "faces": n, "groups": len(groups), "grouped": sum(g["size"] for g in groups),
-            "pairs": len(edges), "refused": dict(refused), "link": link, "cohesion": cohesion,
+            "pairs": len(edges), "refused": dict(refused), "link": link, "cohesion": cohesion, "left_out": out,
+            "last_face": con.execute("SELECT MAX(id) FROM main.faces").fetchone()[0] or 0,
             "seconds": round(time.time() - t0, 2)}
     mdb.set_meta(con, "people_tree", json.dumps(info))
     con.commit()
@@ -350,13 +380,10 @@ def tree_info(con):
     raw = mdb.get_meta(con, "people_tree")
     info = json.loads(raw) if raw else None
     if info:
-        # faces found or analysed again since the build: the tree is behind
-        # faces found or analysed again since the build: the tree is behind (sideways faces are never in it)
-        info["new_faces"] = con.execute(
-            "SELECT COUNT(*) FROM main.faces f WHERE f.job = 0 AND NOT (%s) AND NOT EXISTS "
-            "(SELECT 1 FROM main.ppl_faces p WHERE p.face = f.id)" % SIDEWAYS_SQL).fetchone()[0]
-        info["sideways"] = con.execute("SELECT COUNT(*) FROM main.faces f WHERE f.job = 0 AND %s"
-                                       % SIDEWAYS_SQL).fetchone()[0]
+        # faces found since the build: the tree is behind
+        info["new_faces"] = con.execute("SELECT COUNT(*) FROM main.faces WHERE job = 0 AND id > ?",
+                                        (info.get("last_face", 0),)).fetchone()[0]
+        info.setdefault("left_out", {})
     return info
 
 

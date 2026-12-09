@@ -30,10 +30,16 @@ looks like B and B like C, so A and C end up together.
    of faces). Each face's neighbours are its 10 most similar faces and its 10 most similar faces of other days (or
    a person's many faces of one party would hide the other years). Pairs of at least 0.25 join their branches from
    the most similar down, like single linkage, with two rules:
-   - **Cohesion:** two branches join only if their faces are, on average, at least 0.20 similar. The mean of every
+   - **Cohesion:** two branches join only if their faces are, on average, at least 0.30 similar. The mean of every
      pair is exact and cheap from the sums of the unit vectors. This stops chains between different people.
+     At 0.20 the large groups still chained (small children of different families in one group); 0.30 keeps them
+     tight while leaving most people in one or a few groups.
    - **Never two faces of one photo** in one branch.
-   Faces turned sideways (their photo needs turning first) are left out.
+   **Only faces that can be compared** go in: poor faces look alike to each other whoever they are, so false
+   detections, dark faces on black backgrounds and faces lying down would make groups of their own. Left out,
+   counted by reason: sideways (the photo needs turning), tilted or upside down (eye line over 30°), detector score
+   under 0.8, under 32 px wide in the analysed picture, sharpness under 15 (blurred or dark), and profiles (yaw
+   over 0.45). Animals that pass these checks are left for the review (phase 2).
 3. **Why a face is there.** Each merge keeps the pair of faces that made it, their similarity, the cohesion of the
    two sides, the size and the dates (`ppl_nodes`). The merges of a group link all its faces with pairs, so between
    any two faces there is one chain of pairs: the **path** of a face to the group's most typical face. A merge is

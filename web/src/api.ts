@@ -600,6 +600,7 @@ export interface PeopleStatus {
     groups: number;
     grouped: number;
     new_faces: number;
+    left_out: Record<string, number>; // faces too poor to compare, by reason
     link: number;
     cohesion: number;
     seconds: number;

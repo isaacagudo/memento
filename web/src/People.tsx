@@ -163,7 +163,12 @@ function TreeLine({ st, onChange }: { st: PeopleStatus; onChange: (s: PeopleStat
       {st.scan.building
         ? "Building the tree…"
         : t
-          ? `Tree of ${count(t.faces)} faces, built ${new Date(t.built * 1000).toLocaleString()}: ${count(st.groups)} groups, ${count(t.faces - t.grouped)} faces alone. `
+          ? `Tree of ${count(t.faces)} faces, built ${new Date(t.built * 1000).toLocaleString()}: ${count(st.groups)} groups, ${count(t.faces - t.grouped)} faces alone. ` +
+            (Object.keys(t.left_out ?? {}).length
+              ? `Left out, too poor to compare: ${Object.entries(t.left_out)
+                  .map(([k, n]) => `${count(n)} ${k}`)
+                  .join(", ")}. `
+              : "")
           : "No tree yet. "}
       {!st.scan.building && st.counts.faces > 0 && (
         <button className="link small" onClick={rebuild}>

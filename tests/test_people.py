@@ -125,18 +125,29 @@ def test_two_faces_of_one_photo_are_never_one_person(tmp_path):
     assert people.tree_info(con)["refused"] == {"same photo": 1}
 
 
-def test_sideways_faces_are_left_out(tmp_path):
+def test_poor_faces_are_left_out(tmp_path):
+    """Sideways, lying, unsure, small, blurred or dark faces and profiles look alike to each other whoever they
+    are (or whatever: a wheel, an animal): they stay out of the tree, counted by reason."""
     con = _db(tmp_path)
     _people(con, 1, 3, 0.3)
-    sideways = _add(con, "turned", np.eye(128)[0], roll=88)
+    v = np.eye(128)[0]
+    _add(con, "turned", v, roll=88)
+    _add(con, "upside", v, roll=178)
+    _add(con, "small", v, px=20)
+    poor = [("unsure", "score", 0.7), ("dark", "sharpness", 5.0), ("profile", "yaw", 0.6)]
+    for h, col, val in poor:
+        f = _add(con, h, v)
+        con.execute("UPDATE faces SET %s = ? WHERE id = ?" % col, (val, f))
+    big = _add(con, "big", v, px=40)
+    con.execute("UPDATE cat_assets SET width = 6000, height = 4000 WHERE hash = 'big'")   # 40 px is 11 analysed
     info = people.build(con)
-    assert info["faces"] == 3
-    assert con.execute("SELECT 1 FROM ppl_faces WHERE face = ?", (sideways,)).fetchone() is None
+    assert info["faces"] == 3 and info["left_out"] == {"sideways": 1, "tilted": 1, "small": 2, "unsure": 1,
+                                                        "blurred or dark": 1, "profile": 1}
+    assert con.execute("SELECT 1 FROM ppl_faces WHERE face = ?", (big,)).fetchone() is None
     # faces found after the build: the tree says it is behind
-    _add(con, "later", np.eye(128)[0])
+    _add(con, "later", v)
     con.commit()
-    info = people.tree_info(con)
-    assert info["new_faces"] == 1 and info["sideways"] == 1      # the new face; the sideways one is never in it
+    assert people.tree_info(con)["new_faces"] == 1
 
 
 def test_a_person_seen_at_one_party_still_joins_other_years(tmp_path, monkeypatch):

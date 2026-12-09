@@ -518,8 +518,11 @@ def cmd_people(args):
             print("  Group %d: %d faces in %d photos, %s-%s, mean similarity %.2f, weakest join %.2f"
                   % (g["id"], g["size"], g["photos"], (g["first"] or "?")[:4], (g["last"] or "?")[:4],
                      g["cohesion"], g["weakest"]))
-        if s["tree"]["sideways"]:
-            print("%d sideways faces left out: their photos need turning (memento autorotate)" % s["tree"]["sideways"])
+        out = s["tree"]["left_out"]
+        if out:
+            print("Faces left out of the tree: %s." % ", ".join("%s %d" % kv for kv in sorted(out.items())))
+        if out.get("sideways"):
+            print("Sideways faces come in once their photos are turned (memento autorotate).")
         if s["tree"]["new_faces"]:
             print("%d faces found since the tree was built: memento people --build" % s["tree"]["new_faces"])
     else:
@@ -682,8 +685,8 @@ def main(argv=None):
     p.add_argument("--limit", type=int, default=0, help="analyse at most this many photos (a trial run)")
     p.add_argument("--build", action="store_true", help="only build the tree again from the faces found")
     p.add_argument("--link", type=float, default=0.25, help="least similarity of a pair that joins (default 0.25)")
-    p.add_argument("--cohesion", type=float, default=0.20,
-                   help="least mean similarity between two branches that join (default 0.20)")
+    p.add_argument("--cohesion", type=float, default=0.30,
+                   help="least mean similarity between two branches that join (default 0.30)")
     p.add_argument("--worker", metavar="URL", help="find the faces on a model worker, e.g. http://192.168.64.1:8766")
     p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
                    help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)
