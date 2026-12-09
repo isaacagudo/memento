@@ -27,7 +27,7 @@ Decision: [ADR 0017](../adr/0017-people-tree-of-similar-faces.md). Builds on [fa
 
 Command line, numbers only: `memento people --scan [--from DATE] [--to DATE] [--all] [--retry] [--limit N]
 [--worker URL | --models DIR]`, `memento people --build [--link 0.25] [--cohesion 0.30] [--min-score 0.8] [--min-px 32] [--min-sharpness 15]
-[--max-roll 30] [--max-yaw 0.45]`, and `memento people`
+[--max-roll 30] [--max-yaw 0.45] [--max-lookalikes 30]`, and `memento people`
 for the counts (photos analysed, faces, groups by size and by their weakest join, the five largest groups with
 their mean similarity, the faces left out of the tree by reason, and the thresholds). Thresholds stay as the last
 tree had them until changed, from the command line or the view, and a scan builds the tree with them.
@@ -44,8 +44,10 @@ tree had them until changed, from the command line or the view, and a scan build
 2. **Neighbours.** Faces of the original photos (not restored pictures) that can be compared are compared in
    blocks of 512 by matrix products. A face is left out when its photo needs turning, its eye line tilts over 30°,
    the detector is under 0.8 sure, it is under 32 px wide in the analysed picture (scaled to a 1600 px side),
-   its sharpness is under 15 (blurred or dark) or it is a profile (yaw over 0.45); `tree_info` counts them by
-   reason, so the owner sees what the tree does not show. Each face keeps its 10 most similar faces and its 10 most similar faces of other days,
+   its sharpness is under 15 (blurred or dark) or it is a profile (yaw over 0.45). Then a face that is among the
+   10 nearest of more than 30 faces of other photos, each under 0.50 (not surely the same person), is left out as
+   *like many faces*: an object or a statue near the middle of every face, which would glue different people.
+   `tree_info` counts them by reason, so the owner sees what the tree does not show. Each face keeps its 10 most similar faces and its 10 most similar faces of other days,
    never of its own photo, from 0.25 up.
 3. **Merges.** The pairs are taken from the most similar down. A pair joins its two branches unless they are
    already one, they hold faces of the same photo, or their cohesion (mean similarity of every pair across them,
@@ -59,7 +61,7 @@ tree had them until changed, from the command line or the view, and a scan build
 
 API: `GET /api/people` (scan status and progress, counts, tree numbers), `POST /api/people/scan`
 (`{"start", "end", "everything", "retry"}`), `POST /api/people/scan/stop`, `POST /api/people/tree`
-(`{"link", "cohesion", "gate": {"min_score", "min_px", "min_sharpness", "max_roll", "max_yaw"}}`, what is not
+(`{"link", "cohesion", "gate": {"min_score", "min_px", "min_sharpness", "max_roll", "max_yaw", "max_lookalikes"}}`, what is not
 given as in the last tree, in the background), `GET /api/people/left-out?reason=&offset=&limit=&worst=`,
 `GET /api/people/groups?offset=&limit=&min_size=`,
 `GET /api/people/groups/<id>` (every merge and face), `GET /api/people/ungrouped`, `GET /api/faces/<id>/path`,

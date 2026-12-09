@@ -619,6 +619,7 @@ export interface PeopleGate {
   min_sharpness: number;
   max_roll: number;
   max_yaw: number;
+  max_lookalikes: number;
 }
 
 export interface LeftOutFace extends PersonFace {

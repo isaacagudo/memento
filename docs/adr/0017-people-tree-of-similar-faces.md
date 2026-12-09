@@ -39,7 +39,11 @@ looks like B and B like C, so A and C end up together.
    detections, dark faces on black backgrounds and faces lying down would make groups of their own. Left out,
    counted by reason: sideways (the photo needs turning), tilted or upside down (eye line over 30°), detector score
    under 0.8, under 32 px wide in the analysed picture, sharpness under 15 (blurred or dark), and profiles (yaw
-   over 0.45). These thresholds are first guesses: the view shows the faces left out for each reason, nearest to
+   over 0.45). Faces **like many faces** are left out too: a face that is among the 10 nearest of more than 30
+   faces of other photos without being surely like them (under 0.50) sits near the middle of every face (an
+   object, a statue, a blur) and would glue different people with joins of 0.40-0.45 that each look probable. A
+   person's most typical face is near many of its own faces, but surely, so it is not counted. These thresholds
+   are first guesses: the view shows the faces left out for each reason, nearest to
    the threshold first, and can build the tree again with another threshold, which then stays. Animals that pass
    these checks are left for the review (phase 2).
 3. **Why a face is there.** Each merge keeps the pair of faces that made it, their similarity, the cohesion of the

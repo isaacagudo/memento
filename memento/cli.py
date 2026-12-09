@@ -530,9 +530,12 @@ def cmd_people(args):
             print("Faces left out of the tree: %s." % ", ".join("%s %d" % kv for kv in sorted(out.items())))
         g = s["tree"]["gate"]
         print("Thresholds: link %.2f, cohesion %.2f; faces with detector score >= %.2f, >= %g px wide, sharpness >= "
-              "%g, tilt <= %g degrees, yaw <= %.2f (People tab: the faces left out, by reason)."
+              "%g, tilt <= %g degrees, yaw <= %.2f, like at most %d faces (People tab: the faces left out, by reason)."
               % (s["tree"]["link"], s["tree"]["cohesion"], g["min_score"], g["min_px"], g["min_sharpness"],
-                 g["max_roll"], g["max_yaw"]))
+                 g["max_roll"], g["max_yaw"], g["max_lookalikes"]))
+        if s["tree"].get("most_lookalikes"):
+            print("Faces that look like the most others: %s (about %d is usual)."
+                  % (", ".join(str(c) for c in s["tree"]["most_lookalikes"]), people.K_NEAR))
         if out.get("sideways"):
             print("Sideways faces come in once their photos are turned (memento autorotate).")
         if s["tree"]["new_faces"]:
@@ -705,6 +708,8 @@ def main(argv=None):
     p.add_argument("--min-sharpness", type=float, help="faces in the tree: least sharpness, 15" + kept)
     p.add_argument("--max-roll", type=float, help="faces in the tree: most tilt of the eyes in degrees, 30" + kept)
     p.add_argument("--max-yaw", type=float, help="faces in the tree: most turn towards a profile, 0.45" + kept)
+    p.add_argument("--max-lookalikes", type=int,
+                   help="faces in the tree: like at most this many faces of other photos, 30" + kept)
     p.add_argument("--worker", metavar="URL", help="find the faces on a model worker, e.g. http://192.168.64.1:8766")
     p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
                    help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)

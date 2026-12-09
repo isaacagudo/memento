@@ -50,11 +50,14 @@ MIN_PX = 32             # face width in the analysed picture (at most 1,600 px o
 MIN_SHARPNESS = 15.0    # Laplacian variance of the aligned face: lower is a blurred or very dark face
 MAX_ROLL = 30.0         # degrees of the eye line: more is a face lying down or upside down
 MAX_YAW = 0.45          # nose offset along the eye line: more is a face in profile
+MAX_LOOKALIKES = 30     # faces of other photos that have it among their K_NEAR nearest, below SURE: more is a
+                        # "face like everyone's" (an object, a statue, a blur) that would glue different people
 
 
 GATE = {"min_score": MIN_SCORE, "min_px": MIN_PX, "min_sharpness": MIN_SHARPNESS, "max_roll": MAX_ROLL,
-        "max_yaw": MAX_YAW}
-REASONS = ("sideways", "tilted", "unsure", "small", "blurred or dark", "profile")
+        "max_yaw": MAX_YAW, "max_lookalikes": MAX_LOOKALIKES}
+LIKE_MANY = "like many faces"
+REASONS = ("sideways", "tilted", "unsure", "small", "blurred or dark", "profile", LIKE_MANY)
 
 
 def analysed_px(px, width, height):
@@ -286,6 +289,29 @@ def _neighbours(vecs, pid, did, link):
     return [(int(k // n), int(k % n), float(v)) for k, v in zip(keys[order], sims[order])]
 
 
+def _lookalikes(vecs, pid, link):
+    """For each face, how many faces of other photos have it among their K_NEAR most similar faces while not
+    surely the same person (link <= similarity < SURE). About K_NEAR on average; a face that looks a little like
+    everyone (an object, a statue, a mask, a blur near the middle of every face) gathers many more. The most
+    typical face of a person gathers many too, but surely similar ones, which are not counted."""
+    import numpy as np
+
+    n = len(vecs)
+    counts = np.zeros(n, np.int64)
+    k = min(K_NEAR, n - 1)
+    if k <= 0:
+        return counts
+    for s in range(0, n, BLOCK):
+        e = min(n, s + BLOCK)
+        S = vecs[s:e] @ vecs.T
+        S[pid[s:e, None] == pid[None, :]] = -2
+        top = np.argpartition(S, n - k, axis=1)[:, n - k:]
+        val = np.take_along_axis(S, top, axis=1)
+        ok = (val >= link) & (val < SURE)
+        counts += np.bincount(top[ok], minlength=n)
+    return counts
+
+
 def settings(con):
     """The link, cohesion and gate of the last tree (the defaults without one): a scan builds the tree again with
     them, so thresholds tried by hand stay until changed."""
@@ -305,6 +331,14 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
     if unknown:
         raise ValueError("unknown thresholds: %s" % ", ".join(sorted(unknown)))
     ids, vecs, pid, did, meta, out = _load(con, gate)
+    like = _lookalikes(vecs, pid, link)
+    many = {ids[i]: int(c) for i, c in enumerate(like) if c > gate["max_lookalikes"]}
+    if many:
+        keep = np.array([c <= gate["max_lookalikes"] for c in like])
+        idx = np.flatnonzero(keep)
+        ids, meta = [ids[i] for i in idx], [meta[i] for i in idx]
+        vecs, pid, did = vecs[keep], pid[keep], did[keep]
+        out[LIKE_MANY] = len(many)
     n = len(ids)
     edges = _neighbours(vecs, pid, did, link)
     parent = list(range(n))
@@ -391,6 +425,7 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
                     [dict(g, faces=json.dumps(g["faces"])) for g in groups])
     info = {"built": time.time(), "faces": n, "groups": len(groups), "grouped": sum(g["size"] for g in groups),
             "pairs": len(edges), "refused": dict(refused), "link": link, "cohesion": cohesion, "gate": gate, "left_out": out,
+            "lookalikes": many, "most_lookalikes": sorted((int(c) for c in like), reverse=True)[:5],
             "last_face": con.execute("SELECT MAX(id) FROM main.faces").fetchone()[0] or 0,
             "seconds": round(time.time() - t0, 2)}
     mdb.set_meta(con, "people_tree", json.dumps(info))
@@ -411,6 +446,7 @@ def tree_info(con):
                                         (info.get("last_face", 0),)).fetchone()[0]
         info.setdefault("left_out", {})
         info["gate"] = dict(GATE, **info.get("gate", {}))
+        info.pop("lookalikes", None)          # the faces left out as like many (left_out_faces reads them)
     return info
 
 
@@ -519,6 +555,7 @@ LEFT_OUT_VALUE = {      # what each reason is measured by, and which faces are n
     "small": ("px", lambda v: -v),
     "blurred or dark": ("sharpness", lambda v: -v),
     "profile": ("yaw", lambda v: abs(v)),
+    LIKE_MANY: ("lookalikes", lambda v: v),
 }
 
 
@@ -530,7 +567,11 @@ def left_out_faces(con, reason, offset=0, limit=60, worst=False):
     gate = settings(con)["gate"]
     key, order = LEFT_OUT_VALUE[reason]
     found = []
-    for r in con.execute(
+    if reason == LIKE_MANY:
+        raw = mdb.get_meta(con, "people_tree")
+        many = json.loads(raw).get("lookalikes", {}) if raw else {}
+        found = [(order(c), int(f), c) for f, c in many.items()]
+    for r in () if reason == LIKE_MANY else con.execute(
             "SELECT f.id, f.score, f.px, a.width, a.height, f.sharpness, f.yaw, f.roll FROM main.faces f "
             "JOIN main.cat_assets a ON a.hash = f.hash WHERE f.job = 0 AND length(f.embedding) = 512"):
         if left_out(r[1], r[2], r[3], r[4], r[5], r[6], r[7], gate) == reason:
@@ -542,7 +583,8 @@ def left_out_faces(con, reason, offset=0, limit=60, worst=False):
     info = _faces_info(con, [f[1] for f in page])
     items = [dict(info[f[1]], value=round(f[2], 3)) for f in page if f[1] in info]
     threshold = {"sideways": None, "tilted": gate["max_roll"], "unsure": gate["min_score"], "small": gate["min_px"],
-                 "blurred or dark": gate["min_sharpness"], "profile": gate["max_yaw"]}[reason]
+                 "blurred or dark": gate["min_sharpness"], "profile": gate["max_yaw"],
+                 LIKE_MANY: gate["max_lookalikes"]}[reason]
     return {"reason": reason, "measure": key, "threshold": threshold, "total": len(found), "items": items}
 
 

@@ -163,6 +163,23 @@ def test_poor_faces_are_left_out(tmp_path):
     assert people.tree_info(con)["new_faces"] == 1
 
 
+def test_a_face_like_everyone_is_left_out(tmp_path):
+    """An object or a statue near the middle of every face looks a little like many people: it would glue them
+    together, so it stays out. A person's most typical face, surely like its own, is not counted."""
+    con = _db(tmp_path)
+    truth = _people(con, 40, 6, 0.4)
+    hub = _add(con, "globe", np.eye(128)[:8].sum(0))          # 0.35 like the faces of 8 people
+    info = people.build(con)
+    assert info["left_out"] == {"like many faces": 1} and info["most_lookalikes"][0] > people.MAX_LOOKALIKES
+    assert info["most_lookalikes"][1] <= people.MAX_LOOKALIKES
+    assert con.execute("SELECT 1 FROM ppl_faces WHERE face = ?", (hub,)).fetchone() is None
+    assert info["faces"] == len(truth)
+    seen = people.left_out_faces(con, "like many faces")
+    assert seen["total"] == 1 and seen["items"][0]["id"] == hub and seen["threshold"] == people.MAX_LOOKALIKES
+    info = people.build(con, gate={"max_lookalikes": 1000})
+    assert "like many faces" not in info["left_out"]
+
+
 def test_a_person_seen_at_one_party_still_joins_other_years(tmp_path, monkeypatch):
     """Many faces of one day fill a face's nearest neighbours; neighbours from other days are looked for too."""
     monkeypatch.setattr(people, "K_NEAR", 3)
