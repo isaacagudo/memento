@@ -501,7 +501,51 @@ def cmd_people(args):
         if stats:
             print("Analysed %d photos in %.0f s: %d faces, %d could not be read."
                   % (stats["done"], stats["seconds"], stats["faces"], stats["failed"]))
-    if args.scan or args.build:
+    if args.kinds:
+        from .engines import face_kinds
+        from .engines.faces import FaceIndex
+        from .restore import engine
+        if args.worker:
+            runner = _worker_client(args.worker, args.worker_token_file)
+            reason = runner.ready()
+            if reason:
+                sys.exit(reason)
+        else:
+            import importlib.util
+            missing = [m for m in ("onnxruntime", "tokenizers") if importlib.util.find_spec(m) is None]
+            if missing:
+                sys.exit("CLIP here needs %s (%s), or a worker: --worker URL." % (", ".join(missing), VISION_EXTRA))
+            from .restore.models import CLIP_VISUAL, ModelDir, ModelError
+            models = ModelDir(args.models)
+            try:
+                models.path(CLIP_VISUAL)
+            except ModelError as err:
+                sys.exit("%s\nGet the CLIP files with: memento models get clip-b32 --dir %s, or use a worker."
+                         % (err, args.models))
+            runner = engine.LocalRunner(engine.Restorer(models, engine.Backend("cpu")))
+        index = FaceIndex(db_path, runner)
+        print("What each face is (CLIP), on %s: %d faces to look at" % (runner.where, len(face_kinds.pending(con,
+                                                                                                         args.retry))))
+        last = [time.time()]
+
+        def kinds_progress(s):
+            if time.time() - last[0] >= 30 or s["done"] == s["total"]:
+                last[0] = time.time()
+                print("%d of %d faces, %d failed" % (s["done"], s["total"], s["failed"]))
+        try:
+            stats = face_kinds.classify(con, runner, index, retry=args.retry, limit=args.limit,
+                                        progress=kinds_progress)
+        except KeyboardInterrupt:
+            print("Stopped: what was found is kept; run it again to go on.")
+            stats = None
+        except Exception as err:  # noqa: BLE001  model or worker: a clear message, no traceback
+            if args.log_level == "debug":
+                raise
+            sys.exit("CLIP stopped: %s: %s" % (type(err).__name__, err))
+        if stats:
+            print("Looked at %d faces in %.0f s, %d could not be read." % (stats["done"], stats["seconds"],
+                                                                          stats["failed"]))
+    if args.scan or args.build or args.kinds:
         params = people.settings(con)
         for k in ("link", "cohesion"):
             if getattr(args, k) is not None:
@@ -538,6 +582,13 @@ def cmd_people(args):
                   "%d joined a group at >= %.2f; the rest are alone."
                   % (s["tree"]["core"], g["core_score"], g["core_quality"], s["tree"]["faces"] - s["tree"]["core"],
                      s["tree"]["attached"], g["attach"]))
+        from .engines import face_kinds
+        k = face_kinds.counts(con, g["min_person"], g["max_covered"])
+        if k["looked"] or k["failed"]:
+            print("CLIP looked at %d of %d faces (%d unreadable): not a person %s; covered (sunglasses, a mask, a "
+                  "hand) %d, kept out of the core." % (k["looked"], k["faces"], k["failed"],
+                                                      ", ".join("%s %d" % kv for kv in sorted(k["not_person"].items()))
+                                                      or "none", k["covered"]))
         if s["tree"].get("most_lookalikes"):
             print("Faces that look like the most others: %s (about %d is usual)."
                   % (", ".join(str(c) for c in s["tree"]["most_lookalikes"]), people.K_NEAR))
@@ -704,6 +755,8 @@ def main(argv=None):
     p.add_argument("--retry", action="store_true", help="try again the photos that could not be read")
     p.add_argument("--limit", type=int, default=0, help="analyse at most this many photos (a trial run)")
     p.add_argument("--build", action="store_true", help="only build the tree again from the faces found")
+    p.add_argument("--kinds", action="store_true",
+                   help="look at each face with CLIP (statue, painting, animal, object; sunglasses), then build")
     kept = " until changed (then as the last tree)"
     p.add_argument("--link", type=float, help="least similarity of a pair that joins: 0.25" + kept)
     p.add_argument("--cohesion", type=float,
@@ -715,6 +768,10 @@ def main(argv=None):
     p.add_argument("--max-yaw", type=float, help="faces in the tree: most turn towards a profile, 0.45" + kept)
     p.add_argument("--max-lookalikes", type=int,
                    help="faces in the tree: like at most this many faces of other photos, 30" + kept)
+    p.add_argument("--min-person", type=float,
+                   help="faces in the tree: least CLIP chance of a real person (with --kinds), 0.50" + kept)
+    p.add_argument("--max-covered", type=float,
+                   help="core of the tree: most CLIP chance of sunglasses, a mask or a hand, 0.50" + kept)
     p.add_argument("--core-score", type=float, help="core of the tree: least detector score, 0.90" + kept)
     p.add_argument("--core-quality", type=float,
                    help="core of the tree: least quality (size, sharpness, frontal; 0-1), 0.50" + kept)

@@ -28,7 +28,8 @@ Decision: [ADR 0017](../adr/0017-people-tree-of-similar-faces.md). Builds on [fa
 Command line, numbers only: `memento people --scan [--from DATE] [--to DATE] [--all] [--retry] [--limit N]
 [--worker URL | --models DIR]`, `memento people --build [--link 0.25] [--cohesion 0.30] [--min-score 0.8] [--min-px 32] [--min-sharpness 15]
 [--max-roll 30] [--max-yaw 0.45] [--max-lookalikes 30] [--core-score 0.9] [--core-quality 0.5]
-[--attach 0.45]`, and `memento people`
+[--attach 0.45] [--min-person 0.5] [--max-covered 0.5]`, `memento people --kinds [--worker URL | --models DIR]`
+(CLIP on each face, then the tree), and `memento people`
 for the counts (photos analysed, faces, groups by size and by their weakest join, the five largest groups with
 their mean similarity, the faces left out of the tree by reason, and the thresholds). Thresholds stay as the last
 tree had them until changed, from the command line or the view, and a scan builds the tree with them.
@@ -48,6 +49,10 @@ tree had them until changed, from the command line or the view, and a scan build
    its sharpness is under 15 (blurred or dark) or it is a profile (yaw over 0.45). Then a face that is among the
    10 nearest of more than 30 faces of other photos, each under 0.50 (not surely the same person), is left out as
    *like many faces*: an object or a statue near the middle of every face, which would glue different people.
+   With `--kinds`, CLIP embeds each face's thumbnail once (`face_kinds.classify`, kept in `face_clip`, the
+   prompts' vectors in `vis_text`); `face_kinds.scores` gives P(person) among person, statue, painting, toy,
+   animal and object, and P(covered) against clear. Under `min_person` (0.50) a face is left out as *not a
+   person*; over `max_covered` (0.50) it is not in the core.
    `tree_info` counts them by reason, so the owner sees what the tree does not show. Each face keeps its 10 most similar faces and its 10 most similar faces of other days,
    never of its own photo, from 0.25 up.
 3. **Merges.** The pairs are taken from the most similar down. A pair joins its two branches unless they are
@@ -66,7 +71,7 @@ tree had them until changed, from the command line or the view, and a scan build
 
 API: `GET /api/people` (scan status and progress, counts, tree numbers), `POST /api/people/scan`
 (`{"start", "end", "everything", "retry"}`), `POST /api/people/scan/stop`, `POST /api/people/tree`
-(`{"link", "cohesion", "gate": {"min_score", "min_px", "min_sharpness", "max_roll", "max_yaw", "max_lookalikes", "core_score", "core_quality", "attach"}}`, what is not
+(`{"link", "cohesion", "gate": {"min_score", "min_px", "min_sharpness", "max_roll", "max_yaw", "max_lookalikes", "core_score", "core_quality", "attach", "min_person", "max_covered"}}`, what is not
 given as in the last tree, in the background), `GET /api/people/left-out?reason=&offset=&limit=&worst=`,
 `GET /api/people/groups?offset=&limit=&min_size=`,
 `GET /api/people/groups/<id>` (every merge and face), `GET /api/people/ungrouped`, `GET /api/faces/<id>/path`,

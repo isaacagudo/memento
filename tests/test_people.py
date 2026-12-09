@@ -14,7 +14,7 @@ from PIL import Image
 from memento import db as mdb
 from memento.api.app import create_app
 from memento.cli import main
-from memento.engines import faces as fx, rotations
+from memento.engines import face_kinds, faces as fx, rotations
 from memento.engines import people
 from memento.engines.faces import FaceIndex
 from memento.engines.restorations import Restorations
@@ -187,6 +187,70 @@ def test_poor_faces_only_join_firm_groups(tmp_path):
                for f in (dark, shades, single, lone))
     info = people.build(con, gate={"core_quality": 0})            # all in the core: the old behaviour
     assert info["core"] == 9 and info["groups"] >= 2
+
+
+class ClipRunner:
+    """CLIP in 8 dimensions: each kind of the prompts on its own axis."""
+    where = "test"
+
+    def __init__(self, vecs=None):
+        self.vecs, self.seen = vecs or {}, 0
+
+    def axis(self, prompt):
+        for k, (g, n) in enumerate([(g, n) for g, cs in face_kinds.GROUPS.items() for n in cs]):
+            if prompt in face_kinds.GROUPS[g][n]:
+                return np.eye(8)[min(k, 5) if g == "kind" else 6 + list(face_kinds.GROUPS[g]).index(n)]
+
+    def embed_text(self, prompts):
+        return np.stack([self.axis(p) for p in prompts]).astype(np.float32)
+
+    def embed(self, blobs):
+        self.seen += len(blobs)
+        return np.stack([np.eye(8)[0] + np.eye(8)[6]] * len(blobs)).astype(np.float32), [None] * len(blobs)
+
+
+def _clip(con, face, vec):
+    v = np.asarray(vec, np.float32)
+    con.execute("INSERT OR REPLACE INTO face_clip(face, model, vec, at) VALUES (?, ?, ?, 0)",
+                (face, face_kinds.MODEL, (v / np.linalg.norm(v)).astype(np.float16).tobytes()))
+
+
+def test_statues_and_covered_faces(tmp_path):
+    """What CLIP sees as a statue, a painting, an animal or an object stays out; a covered face (sunglasses) is
+    never in the core, so it can only join a firm group, clearly like one of its faces."""
+    con = _db(tmp_path)
+    e, c = np.eye(128), np.eye(8)
+    good = [_add(con, "p%d" % k, e[0] + 0.3 * e[10 + k]) for k in range(3)]
+    statues = [_add(con, "s%d" % k, e[1] + 0.2 * e[20 + k]) for k in range(3)]   # one statue, three photos
+    shades = _add(con, "shades", 0.4 * e[0] + 0.9 * e[2])                       # 0.4 like P, in sunglasses
+    face_kinds._text(con, ClipRunner())
+    for f in good:
+        _clip(con, f, c[0] + 0.3 * c[6])
+    for f in statues:
+        _clip(con, f, c[1] + 0.3 * c[6])
+    _clip(con, shades, c[0] + 0.4 * c[7])
+    con.commit()
+    k = face_kinds.scores(con)
+    assert k[statues[0]]["kind"] == "statue" and k[statues[0]]["person"] < 0.5 and k[shades]["covered"] > 0.5
+    info = people.build(con)
+    assert info["left_out"] == {"not a person": 3} and info["core"] == 3 and info["groups"] == 1
+    assert con.execute("SELECT grp FROM ppl_faces WHERE face = ?", (shades,)).fetchone()[0] is None
+    seen = people.left_out_faces(con, "not a person")
+    assert seen["total"] == 3 and seen["items"][0]["kind"] == "statue" and seen["threshold"] == 0.5
+    assert face_kinds.counts(con)["not_person"] == {"statue": 3} and face_kinds.counts(con)["covered"] == 1
+    info = people.build(con, gate={"min_person": 0, "max_covered": 1})        # CLIP ignored: the statue groups
+    assert info["groups"] == 2 and info["core"] == 7
+
+
+def test_clip_looks_at_each_face_once(inventory, demo):
+    con = mdb.connect(demo)
+    index = FaceIndex(demo, FaceRunner())
+    people.scan(con, index, people.candidates(con), log=lambda m: None)
+    clip = ClipRunner()
+    stats = face_kinds.classify(con, clip, index)
+    assert stats["done"] == 5 and clip.seen == 5 and face_kinds.pending(con) == []
+    assert face_kinds.classify(con, clip, index)["done"] == 0 and clip.seen == 5      # kept: not again
+    assert all(v["kind"] == "person" for v in face_kinds.scores(con).values())
 
 
 def test_a_face_like_everyone_is_left_out(tmp_path):

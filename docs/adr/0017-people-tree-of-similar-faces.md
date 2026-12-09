@@ -50,9 +50,14 @@ looks like B and B like C, so A and C end up together.
    faces of other photos without being surely like them (under 0.50) sits near the middle of every face (an
    object, a statue, a blur) and would glue different people with joins of 0.40-0.45 that each look probable. A
    person's most typical face is near many of its own faces, but surely, so it is not counted. These thresholds
-   are first guesses: the view shows the faces left out for each reason, nearest to
-   the threshold first, and can build the tree again with another threshold, which then stays. Animals that pass
-   these checks are left for the review (phase 2).
+   are first guesses: the view shows the faces left out for each reason, nearest to the threshold first, and can
+   build the tree again with another threshold, which then stays.
+   **What a face is, by CLIP** (`memento people --kinds`, on a worker or locally with the CLIP files): the
+   detector also finds faces in statues, paintings, toys, animals and some objects, and no threshold of quality
+   tells them from people. CLIP (the photo-analysis model, ADR 0019) looks at each face's 112 px thumbnail once
+   (`face_clip`); zero-shot scores against two groups of prompts leave out faces less than 0.50 likely a real
+   person ("not a person", with the likeliest kind) and keep faces more than 0.50 likely covered (sunglasses, a
+   mask, a hand) out of the core. Faces CLIP has not looked at are kept.
 3. **Why a face is there.** Each merge keeps the pair of faces that made it, their similarity, the cohesion of the
    two sides, the size and the dates (`ppl_nodes`). The merges of a group link all its faces with pairs, so between
    any two faces there is one chain of pairs: the **path** of a face to the group's most typical face. A merge is

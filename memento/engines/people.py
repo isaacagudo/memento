@@ -21,6 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import db as mdb
+from . import face_kinds
 from . import faces as fx
 from . import rotations
 
@@ -50,6 +51,8 @@ MIN_PX = 32             # face width in the analysed picture (at most 1,600 px o
 MIN_SHARPNESS = 15.0    # Laplacian variance of the aligned face: lower is a blurred or very dark face
 MAX_ROLL = 30.0         # degrees of the eye line: more is a face lying down or upside down
 MAX_YAW = 0.45          # nose offset along the eye line: more is a face in profile
+MIN_PERSON = 0.50       # CLIP: a face less likely a real person than this is a statue, a painting, an animal...
+MAX_COVERED = 0.50      # CLIP: a face more likely covered (sunglasses, a mask, a hand) is never in the core
 CORE_SCORE = 0.90       # the core of the tree: faces the detector is this sure of,
 CORE_QUALITY = 0.50     # and this good (size in the analysed picture, sharpness, frontal: faces.quality)
 ATTACH = 0.45           # any other face only joins a group of 2 core faces or more, at least this similar to one
@@ -59,9 +62,10 @@ MAX_LOOKALIKES = 30     # faces of other photos that have it among their K_NEAR 
 
 GATE = {"min_score": MIN_SCORE, "min_px": MIN_PX, "min_sharpness": MIN_SHARPNESS, "max_roll": MAX_ROLL,
         "max_yaw": MAX_YAW, "max_lookalikes": MAX_LOOKALIKES, "core_score": CORE_SCORE, "core_quality": CORE_QUALITY,
-        "attach": ATTACH}
+        "attach": ATTACH, "min_person": MIN_PERSON, "max_covered": MAX_COVERED}
 LIKE_MANY = "like many faces"
-REASONS = ("sideways", "tilted", "unsure", "small", "blurred or dark", "profile", LIKE_MANY)
+NOT_PERSON = "not a person"
+REASONS = (NOT_PERSON, "sideways", "tilted", "unsure", "small", "blurred or dark", "profile", LIKE_MANY)
 
 
 def analysed_px(px, width, height):
@@ -70,9 +74,12 @@ def analysed_px(px, width, height):
     return None if px is None else px * (min(1.0, 1600 / side) if side else 1.0)
 
 
-def left_out(score, px, width, height, sharpness, yaw, roll, gate=None):
-    """Why a face is not compared (None: it is). gate: thresholds other than GATE's."""
+def left_out(score, px, width, height, sharpness, yaw, roll, gate=None, kind=None):
+    """Why a face is not compared (None: it is). gate: thresholds other than GATE's; kind: what CLIP sees in it
+    (face_kinds.scores), if it looked."""
     g = dict(GATE, **(gate or {}))
+    if kind is not None and kind["person"] < g["min_person"]:
+        return NOT_PERSON
     if roll is not None and 45 < abs(roll) < 135:
         return "sideways"            # its photo needs turning (memento autorotate)
     if roll is not None and abs(roll) > g["max_roll"]:
@@ -241,9 +248,10 @@ def _load(con, gate=None):
         "a.height FROM main.faces f JOIN main.cat_assets a ON a.hash = f.hash WHERE f.job = 0 ORDER BY f.id").fetchall()
     out = collections.Counter()
     kept = []
+    kinds = face_kinds.scores(con)
     for r in rows:
-        why = left_out(r[9], r[3], r[10], r[11], r[4], r[5], r[6], gate) if r[2] and len(r[2]) == 512 \
-            else "no vector"
+        why = left_out(r[9], r[3], r[10], r[11], r[4], r[5], r[6], gate, kinds.get(r[0])) \
+            if r[2] and len(r[2]) == 512 else "no vector"
         if why:
             out[why] += 1
         else:
@@ -258,6 +266,7 @@ def _load(con, gate=None):
     g = dict(GATE, **(gate or {}))
     meta = [{"hash": r[1], "date": r[7], "quality": fx.quality(r[3], r[4], r[5]),
              "core": (r[9] is None or r[9] >= g["core_score"])
+             and (r[0] not in kinds or kinds[r[0]]["covered"] <= g["max_covered"])
              and fx.quality(analysed_px(r[3], r[10], r[11]), r[4], r[5]) >= g["core_quality"]} for r in rows]
     return ids, vecs, pid, did, meta, dict(out)
 
@@ -614,6 +623,7 @@ LEFT_OUT_VALUE = {      # what each reason is measured by, and which faces are n
     "blurred or dark": ("sharpness", lambda v: -v),
     "profile": ("yaw", lambda v: abs(v)),
     LIKE_MANY: ("lookalikes", lambda v: v),
+    NOT_PERSON: ("person", lambda v: -v),
 }
 
 
@@ -629,20 +639,22 @@ def left_out_faces(con, reason, offset=0, limit=60, worst=False):
         raw = mdb.get_meta(con, "people_tree")
         many = json.loads(raw).get("lookalikes", {}) if raw else {}
         found = [(order(c), int(f), c) for f, c in many.items()]
+    kinds = {} if reason == LIKE_MANY else face_kinds.scores(con)
     for r in () if reason == LIKE_MANY else con.execute(
             "SELECT f.id, f.score, f.px, a.width, a.height, f.sharpness, f.yaw, f.roll FROM main.faces f "
             "JOIN main.cat_assets a ON a.hash = f.hash WHERE f.job = 0 AND length(f.embedding) = 512"):
-        if left_out(r[1], r[2], r[3], r[4], r[5], r[6], r[7], gate) == reason:
+        if left_out(r[1], r[2], r[3], r[4], r[5], r[6], r[7], gate, kinds.get(r[0])) == reason:
             value = {"roll": r[7], "score": r[1], "px": analysed_px(r[2], r[3], r[4]), "sharpness": r[5],
-                     "yaw": r[6]}[key]
+                     "yaw": r[6], "person": (kinds.get(r[0]) or {}).get("person")}[key]
             found.append((order(value), r[0], value))
     found.sort(reverse=worst)
     page = found[offset:offset + limit]
     info = _faces_info(con, [f[1] for f in page])
-    items = [dict(info[f[1]], value=round(f[2], 3)) for f in page if f[1] in info]
+    items = [dict(info[f[1]], value=round(f[2], 3), kind=(kinds.get(f[1]) or {}).get("kind"))
+             for f in page if f[1] in info]
     threshold = {"sideways": None, "tilted": gate["max_roll"], "unsure": gate["min_score"], "small": gate["min_px"],
                  "blurred or dark": gate["min_sharpness"], "profile": gate["max_yaw"],
-                 LIKE_MANY: gate["max_lookalikes"]}[reason]
+                 LIKE_MANY: gate["max_lookalikes"], NOT_PERSON: gate["min_person"]}[reason]
     return {"reason": reason, "measure": key, "threshold": threshold, "total": len(found), "items": items}
 
 

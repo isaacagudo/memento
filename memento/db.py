@@ -232,6 +232,16 @@ CREATE TABLE IF NOT EXISTS ppl_groups (
     faces    TEXT                  -- JSON: a few representative face ids, best first
 );
 
+-- What each face is, by CLIP (engines/face_kinds.py, ADR 0017): its thumbnail's embedding; the scores (person or
+-- statue, painting, toy, animal, object; covered or not) come from it and the prompts.
+CREATE TABLE IF NOT EXISTS face_clip (
+    face   INTEGER PRIMARY KEY,    -- faces.id
+    model  TEXT NOT NULL,
+    vec    BLOB,                   -- float16 unit vector; NULL: the thumbnail could not be read
+    error  TEXT,
+    at     REAL
+);
+
 -- Photo analysis (engines/vision.py, ADR 0012, ADR 0019). Embeddings and the prompts' embeddings take time to
 -- compute and are kept; vis_scores is derived from them and the labels (vision/labels.py) and computed again when
 -- the labels change; vis_marks are the user's own answers ("blurry: yes / no"), kept like every decision.

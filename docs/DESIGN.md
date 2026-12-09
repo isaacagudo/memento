@@ -101,6 +101,7 @@ memento worker --models <folder> --listen <ip> --provider coreml   # on the fast
 memento analyze --worker http://<mac>:8766   # CLIP scores of every photo, numbers only (M6)
 memento autorotate                    # turn sideways photos by their faces, undoable (numbers only)
 memento people --scan [--from 2004 --to 2006]   # every photo's faces, then the tree of similar faces (numbers only)
+memento people --kinds --worker http://<mac>:8766   # CLIP on each face: statues, paintings, animals out (numbers only)
 memento export --to /volume1/homes/isaac/Photos [--dry-run]
 memento undo <batch>                  # also available in the UI
 ```

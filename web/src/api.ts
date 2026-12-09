@@ -625,10 +625,13 @@ export interface PeopleGate {
   core_score: number;
   core_quality: number;
   attach: number;
+  min_person: number;
+  max_covered: number;
 }
 
 export interface LeftOutFace extends PersonFace {
-  value: number; // what left it out: its score, width, sharpness, yaw or roll
+  value: number; // what left it out: its score, width, sharpness, yaw, roll, look-alikes or chance of a person
+  kind?: string | null; // what CLIP sees in it (statue, painting, toy, animal, object), if it looked
 }
 
 export interface LeftOut {
