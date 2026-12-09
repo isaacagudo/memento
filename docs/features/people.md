@@ -24,7 +24,8 @@ Decision: [ADR 0017](../adr/0017-people-tree-of-similar-faces.md). Builds on [fa
 
 Command line, numbers only: `memento people --scan [--from DATE] [--to DATE] [--all] [--retry] [--limit N]
 [--worker URL | --models DIR]`, `memento people --build [--link 0.25] [--cohesion 0.20]`, and `memento people`
-for the counts (photos analysed, faces, groups by size and by their weakest join).
+for the counts (photos analysed, faces, groups by size and by their weakest join, the five largest groups with
+their mean similarity, and the sideways faces left out until their photos are turned).
 
 ## How it works
 

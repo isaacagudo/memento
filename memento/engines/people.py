@@ -42,6 +42,9 @@ def strength(sim):
     return "sure" if sim >= SURE else "probable" if sim >= fx.SAME else "doubtful"
 
 
+SIDEWAYS_SQL = "f.roll IS NOT NULL AND ABS(f.roll) > 45 AND ABS(f.roll) < 135"
+
+
 def _sideways(roll):
     return roll is not None and 45 < abs(roll) < 135
 
@@ -348,9 +351,12 @@ def tree_info(con):
     info = json.loads(raw) if raw else None
     if info:
         # faces found or analysed again since the build: the tree is behind
+        # faces found or analysed again since the build: the tree is behind (sideways faces are never in it)
         info["new_faces"] = con.execute(
-            "SELECT COUNT(*) FROM main.faces f WHERE f.job = 0 AND NOT EXISTS "
-            "(SELECT 1 FROM main.ppl_faces p WHERE p.face = f.id)").fetchone()[0]
+            "SELECT COUNT(*) FROM main.faces f WHERE f.job = 0 AND NOT (%s) AND NOT EXISTS "
+            "(SELECT 1 FROM main.ppl_faces p WHERE p.face = f.id)" % SIDEWAYS_SQL).fetchone()[0]
+        info["sideways"] = con.execute("SELECT COUNT(*) FROM main.faces f WHERE f.job = 0 AND %s"
+                                       % SIDEWAYS_SQL).fetchone()[0]
     return info
 
 
@@ -459,8 +465,11 @@ def summary(con):
     by_strength = collections.Counter(strength(r[0]) for r in con.execute("SELECT weakest FROM main.ppl_groups"))
     buckets = collections.Counter("2" if s == 2 else "3-9" if s < 10 else "10-99" if s < 100 else "100+"
                                   for s in sizes)
+    top = [{"id": r[0], "size": r[1], "photos": r[2], "first": r[3], "last": r[4], "cohesion": r[5], "weakest": r[6]}
+           for r in con.execute("SELECT id, size, photos, first, last, cohesion, weakest FROM main.ppl_groups "
+                                "ORDER BY id LIMIT 5")]
     return {"tree": info, "groups": len(sizes), "sizes": dict(buckets), "strength": dict(by_strength),
-            "largest": max(sizes) if sizes else 0}
+            "largest": max(sizes) if sizes else 0, "top": top}
 
 
 class Scanner:

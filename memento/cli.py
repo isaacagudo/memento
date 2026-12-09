@@ -514,6 +514,12 @@ def cmd_people(args):
               % (", ".join("%s: %d" % (k, s["sizes"].get(k, 0)) for k in ("2", "3-9", "10-99", "100+")),
                  s["largest"], ", ".join("%s %d" % (k, s["strength"].get(k, 0)) for k in ("sure", "probable",
                                                                                        "doubtful"))))
+        for g in s["top"]:
+            print("  Group %d: %d faces in %d photos, %s-%s, mean similarity %.2f, weakest join %.2f"
+                  % (g["id"], g["size"], g["photos"], (g["first"] or "?")[:4], (g["last"] or "?")[:4],
+                     g["cohesion"], g["weakest"]))
+        if s["tree"]["sideways"]:
+            print("%d sideways faces left out: their photos need turning (memento autorotate)" % s["tree"]["sideways"])
         if s["tree"]["new_faces"]:
             print("%d faces found since the tree was built: memento people --build" % s["tree"]["new_faces"])
     else:

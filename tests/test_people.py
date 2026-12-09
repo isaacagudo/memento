@@ -135,7 +135,8 @@ def test_sideways_faces_are_left_out(tmp_path):
     # faces found after the build: the tree says it is behind
     _add(con, "later", np.eye(128)[0])
     con.commit()
-    assert people.tree_info(con)["new_faces"] == 2      # the sideways face, and the new one
+    info = people.tree_info(con)
+    assert info["new_faces"] == 1 and info["sideways"] == 1      # the new face; the sideways one is never in it
 
 
 def test_a_person_seen_at_one_party_still_joins_other_years(tmp_path, monkeypatch):
