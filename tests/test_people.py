@@ -163,6 +163,32 @@ def test_poor_faces_are_left_out(tmp_path):
     assert people.tree_info(con)["new_faces"] == 1
 
 
+def test_poor_faces_only_join_firm_groups(tmp_path):
+    """The tree grows from the good faces; a poorer face (small, soft, unsure, dark) only joins a group of two good
+    faces or more, clearly like one of them, as a leaf: two poor faces never join each other or bridge groups."""
+    con = _db(tmp_path)
+    e = np.eye(128)
+
+    def poor(h, v):
+        f = _add(con, h, v, px=40)
+        con.execute("UPDATE faces SET sharpness = 20 WHERE id = ?", (f,))
+        return f
+    good = [_add(con, "p%d" % k, e[0] + 0.3 * e[10 + k]) for k in range(4)]
+    leaf = poor("leaf", e[0] + 0.5 * e[20])                       # clearly P: joins as a leaf
+    dark = poor("dark", 0.4 * e[0] + 0.9 * e[1])                 # 0.4 like P: too little for a poor face
+    shades = poor("shades", 0.35 * e[0] + 0.9 * e[1] + 0.2 * e[2])   # like 'dark', both poor: never together
+    single = _add(con, "q", e[5])
+    lone = poor("q-poor", e[5] + 0.2 * e[6])                     # Q has one good face only: no group
+    info = people.build(con)
+    assert info["core"] == 5 and info["attached"] == 1 and info["groups"] == 1
+    g = _groups(con)
+    assert set(good) | {leaf} in g.values()
+    assert all(con.execute("SELECT grp FROM ppl_faces WHERE face = ?", (f,)).fetchone()[0] is None
+               for f in (dark, shades, single, lone))
+    info = people.build(con, gate={"core_quality": 0})            # all in the core: the old behaviour
+    assert info["core"] == 9 and info["groups"] >= 2
+
+
 def test_a_face_like_everyone_is_left_out(tmp_path):
     """An object or a statue near the middle of every face looks a little like many people: it would glue them
     together, so it stays out. A person's most typical face, surely like its own, is not counted."""
@@ -240,7 +266,8 @@ def test_scan_finds_every_face_without_filling_the_preview_cache(inventory, demo
     assert all(os.path.isfile(index.thumb_path(i)) for i in ids)
     assert snapshot(str(tree)) == before                                        # the backups are only read
     info = people.build(con)
-    assert info["faces"] == 5 and info["groups"] == 2                           # A twice, C twice; B alone
+    # C twice; A only once well (its small, blurred face does not start a group with it); B alone
+    assert info["faces"] == 5 and info["groups"] == 1 and info["core"] == 3
     c = people.counts(con)
     assert c["faces"] == 5 and c["scanned"] == c["photos"] - c["failed"]
     turned = todo[0]                                                            # a photo turned after the scan
@@ -296,10 +323,14 @@ def test_people_view_from_scan_to_path(inventory, client):
     assert r.status_code == 200, r.text
     st = _idle(c)
     assert st["last_scan"] == {"start": "2019", "end": "2019", "everything": False}
-    assert st["scan"]["last"]["done"] == 2 and st["counts"]["faces"] == 3 and st["tree"]["groups"] == 1
+    # A large and A small and blurred: a poor face never starts a group
+    assert st["scan"]["last"]["done"] == 2 and st["counts"]["faces"] == 3 and st["tree"]["groups"] == 0
     c.post("/api/people/scan", json={})
     st = _idle(c)
-    assert st["counts"]["faces"] == 5 and st["groups"] == 2 and st["tree"]["new_faces"] == 0
+    assert st["counts"]["faces"] == 5 and st["groups"] == 1 and st["tree"]["new_faces"] == 0
+    c.post("/api/people/tree", json={"gate": {"core_quality": 0, "core_score": 0}})     # every face in the core
+    st = _idle(c)
+    assert st["groups"] == 2 and st["tree"]["gate"]["core_quality"] == 0
 
     groups = c.get("/api/people/groups", params={"min_size": 2}).json()
     assert groups["total"] == 2 and [g["size"] for g in groups["items"]] == [2, 2]

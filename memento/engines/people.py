@@ -50,12 +50,16 @@ MIN_PX = 32             # face width in the analysed picture (at most 1,600 px o
 MIN_SHARPNESS = 15.0    # Laplacian variance of the aligned face: lower is a blurred or very dark face
 MAX_ROLL = 30.0         # degrees of the eye line: more is a face lying down or upside down
 MAX_YAW = 0.45          # nose offset along the eye line: more is a face in profile
+CORE_SCORE = 0.90       # the core of the tree: faces the detector is this sure of,
+CORE_QUALITY = 0.50     # and this good (size in the analysed picture, sharpness, frontal: faces.quality)
+ATTACH = 0.45           # any other face only joins a group of 2 core faces or more, at least this similar to one
 MAX_LOOKALIKES = 30     # faces of other photos that have it among their K_NEAR nearest, below SURE: more is a
                         # "face like everyone's" (an object, a statue, a blur) that would glue different people
 
 
 GATE = {"min_score": MIN_SCORE, "min_px": MIN_PX, "min_sharpness": MIN_SHARPNESS, "max_roll": MAX_ROLL,
-        "max_yaw": MAX_YAW, "max_lookalikes": MAX_LOOKALIKES}
+        "max_yaw": MAX_YAW, "max_lookalikes": MAX_LOOKALIKES, "core_score": CORE_SCORE, "core_quality": CORE_QUALITY,
+        "attach": ATTACH}
 LIKE_MANY = "like many faces"
 REASONS = ("sideways", "tilted", "unsure", "small", "blurred or dark", "profile", LIKE_MANY)
 
@@ -251,7 +255,10 @@ def _load(con, gate=None):
     day = {}
     pid = np.array([photo[r[1]] for r in rows], np.int64)
     did = np.array([day.setdefault(r[8] or "?" + r[1], len(day)) for r in rows], np.int64)
-    meta = [{"hash": r[1], "date": r[7], "quality": fx.quality(r[3], r[4], r[5])} for r in rows]
+    g = dict(GATE, **(gate or {}))
+    meta = [{"hash": r[1], "date": r[7], "quality": fx.quality(r[3], r[4], r[5]),
+             "core": (r[9] is None or r[9] >= g["core_score"])
+             and fx.quality(analysed_px(r[3], r[10], r[11]), r[4], r[5]) >= g["core_quality"]} for r in rows]
     return ids, vecs, pid, did, meta, dict(out)
 
 
@@ -312,6 +319,28 @@ def _lookalikes(vecs, pid, link):
     return counts
 
 
+def _attachments(vecs, pid, core, attach):
+    """(face not in the core, core face, similarity) for each face outside the core and its K_NEAR most similar core
+    faces of other photos, at least 'attach' similar; most similar first."""
+    import numpy as np
+
+    weak, good = np.flatnonzero(~core), np.flatnonzero(core)
+    k = min(K_NEAR, len(good))
+    out = []
+    if not len(weak) or k <= 0:
+        return out
+    for s in range(0, len(weak), BLOCK):
+        w = weak[s:s + BLOCK]
+        S = vecs[w] @ vecs[good].T
+        S[pid[w, None] == pid[None, good]] = -2
+        top = np.argpartition(S, S.shape[1] - k, axis=1)[:, S.shape[1] - k:]
+        val = np.take_along_axis(S, top, axis=1)
+        for r, c in zip(*np.nonzero(val >= attach)):
+            out.append((int(w[r]), int(good[top[r, c]]), float(val[r, c])))
+    out.sort(key=lambda e: -e[2])
+    return out
+
+
 def settings(con):
     """The link, cohesion and gate of the last tree (the defaults without one): a scan builds the tree again with
     them, so thresholds tried by hand stay until changed."""
@@ -340,10 +369,14 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
         vecs, pid, did = vecs[keep], pid[keep], did[keep]
         out[LIKE_MANY] = len(many)
     n = len(ids)
-    edges = _neighbours(vecs, pid, did, link)
+    core = np.array([m["core"] for m in meta], bool)
+    cidx = np.flatnonzero(core)
+    edges = [(int(cidx[i]), int(cidx[j]), s) for i, j, s in _neighbours(vecs[core], pid[core], did[core], link)]
     parent = list(range(n))
     size = [1] * n
     sums = vecs.astype(np.float64)
+    csums = sums * core[:, None]     # of the core faces only: the other faces never steer a group
+    csize = core.astype(np.int64)
     photos = [{int(p)} for p in pid]
     dates = [(m["date"], m["date"]) for m in meta]
     top = [None] * n             # root face -> its top merge (None: a single face)
@@ -357,18 +390,8 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
             i = parent[i]
         return i
 
-    for i, j, s in edges:
+    def merge(i, j, s, c):
         ri, rj = root(i), root(j)
-        if ri == rj:
-            continue
-        a, b = (ri, rj) if len(photos[ri]) <= len(photos[rj]) else (rj, ri)
-        if not photos[a].isdisjoint(photos[b]):
-            refused["same photo"] += 1
-            continue
-        c = float(sums[ri] @ sums[rj]) / (size[ri] * size[rj])
-        if c < cohesion:
-            refused["cohesion"] += 1
-            continue
         node = len(nodes) + 1
         ds = [d for d in (*dates[ri], *dates[rj]) if d]
         nodes.append({"id": node, "parent": None, "a": ids[i], "b": ids[j], "sim": round(s, 4),
@@ -383,11 +406,46 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
         parent[small] = big
         size[big] += size[small]
         sums[big] += sums[small]
-        photos[b] |= photos[a]
-        photos[big] = photos[b]
+        pa, pb = sorted((photos[ri], photos[rj]), key=len)
+        pb |= pa
         photos[small] = None
+        photos[big] = pb
+        csums[big] += csums[small]
+        csize[big] += csize[small]
         dates[big] = (nodes[-1]["first"], nodes[-1]["last"])
         top[big] = node
+
+    # 1. the core: good faces, from the most similar pair down
+    for i, j, s in edges:
+        ri, rj = root(i), root(j)
+        if ri == rj:
+            continue
+        a, b = (ri, rj) if len(photos[ri]) <= len(photos[rj]) else (rj, ri)
+        if not photos[a].isdisjoint(photos[b]):
+            refused["same photo"] += 1
+            continue
+        c = float(sums[ri] @ sums[rj]) / (size[ri] * size[rj])
+        if c < cohesion:
+            refused["cohesion"] += 1
+            continue
+        merge(i, j, s, c)
+
+    # 2. every other face joins a group of 2 core faces or more as a leaf, or stays alone: it never joins another
+    # such face, starts a group or bridges two
+    attached = 0
+    for w, i, s in _attachments(vecs, pid, core, gate["attach"]):
+        rw, ri = root(w), root(i)
+        if rw != w or size[w] > 1 or csize[ri] < 2:
+            continue
+        if int(pid[w]) in photos[ri]:
+            refused["same photo"] += 1
+            continue
+        c = float(csums[ri] @ vecs[w]) / csize[ri]
+        if c < cohesion:
+            refused["cohesion"] += 1
+            continue
+        merge(i, w, s, c)
+        attached += 1
 
     # groups: every tree of two faces or more, numbered by size
     members = collections.defaultdict(list)
@@ -425,7 +483,7 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
                     [dict(g, faces=json.dumps(g["faces"])) for g in groups])
     info = {"built": time.time(), "faces": n, "groups": len(groups), "grouped": sum(g["size"] for g in groups),
             "pairs": len(edges), "refused": dict(refused), "link": link, "cohesion": cohesion, "gate": gate, "left_out": out,
-            "lookalikes": many, "most_lookalikes": sorted((int(c) for c in like), reverse=True)[:5],
+            "lookalikes": many, "core": int(core.sum()), "attached": attached, "most_lookalikes": sorted((int(c) for c in like), reverse=True)[:5],
             "last_face": con.execute("SELECT MAX(id) FROM main.faces").fetchone()[0] or 0,
             "seconds": round(time.time() - t0, 2)}
     mdb.set_meta(con, "people_tree", json.dumps(info))

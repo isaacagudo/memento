@@ -533,6 +533,11 @@ def cmd_people(args):
               "%g, tilt <= %g degrees, yaw <= %.2f, like at most %d faces (People tab: the faces left out, by reason)."
               % (s["tree"]["link"], s["tree"]["cohesion"], g["min_score"], g["min_px"], g["min_sharpness"],
                  g["max_roll"], g["max_yaw"], g["max_lookalikes"]))
+        if "core" in s["tree"]:
+            print("Core of the tree: %d good faces (detector score >= %.2f, quality >= %.2f). Of the %d other faces, "
+                  "%d joined a group at >= %.2f; the rest are alone."
+                  % (s["tree"]["core"], g["core_score"], g["core_quality"], s["tree"]["faces"] - s["tree"]["core"],
+                     s["tree"]["attached"], g["attach"]))
         if s["tree"].get("most_lookalikes"):
             print("Faces that look like the most others: %s (about %d is usual)."
                   % (", ".join(str(c) for c in s["tree"]["most_lookalikes"]), people.K_NEAR))
@@ -710,6 +715,11 @@ def main(argv=None):
     p.add_argument("--max-yaw", type=float, help="faces in the tree: most turn towards a profile, 0.45" + kept)
     p.add_argument("--max-lookalikes", type=int,
                    help="faces in the tree: like at most this many faces of other photos, 30" + kept)
+    p.add_argument("--core-score", type=float, help="core of the tree: least detector score, 0.90" + kept)
+    p.add_argument("--core-quality", type=float,
+                   help="core of the tree: least quality (size, sharpness, frontal; 0-1), 0.50" + kept)
+    p.add_argument("--attach", type=float,
+                   help="other faces join a group only this similar to one of its core faces, 0.45" + kept)
     p.add_argument("--worker", metavar="URL", help="find the faces on a model worker, e.g. http://192.168.64.1:8766")
     p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
                    help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)

@@ -173,7 +173,10 @@ function TreeLine({
       {st.scan.building
         ? "Building the tree…"
         : t
-          ? `Tree of ${count(t.faces)} faces, built ${new Date(t.built * 1000).toLocaleString()}: ${count(st.groups)} groups, ${count(t.faces - t.grouped)} faces alone. `
+          ? `Tree of ${count(t.faces)} faces, built ${new Date(t.built * 1000).toLocaleString()}: ${count(st.groups)} groups, ${count(t.faces - t.grouped)} faces alone. ` +
+            (t.core !== undefined
+              ? `Groups grow from ${count(t.core)} good faces; ${count(t.attached ?? 0)} of the ${count(t.faces - t.core)} poorer ones joined one. `
+              : "")
           : "No tree yet. "}
       {!st.scan.building && t && Object.keys(t.left_out ?? {}).length > 0 && (
         <>

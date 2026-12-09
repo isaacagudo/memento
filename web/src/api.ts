@@ -602,6 +602,8 @@ export interface PeopleStatus {
     new_faces: number;
     left_out: Record<string, number>; // faces too poor to compare, by reason
     gate: PeopleGate; // the thresholds of the faces compared
+    core?: number; // good faces the groups grow from
+    attached?: number; // other faces that joined a group as leaves
     link: number;
     cohesion: number;
     seconds: number;
@@ -620,6 +622,9 @@ export interface PeopleGate {
   max_roll: number;
   max_yaw: number;
   max_lookalikes: number;
+  core_score: number;
+  core_quality: number;
+  attach: number;
 }
 
 export interface LeftOutFace extends PersonFace {

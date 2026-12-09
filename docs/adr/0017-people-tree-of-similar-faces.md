@@ -35,6 +35,13 @@ looks like B and B like C, so A and C end up together.
      At 0.20 the large groups still chained (small children of different families in one group); 0.30 keeps them
      tight while leaving most people in one or a few groups.
    - **Never two faces of one photo** in one branch.
+   - **Groups grow from the best faces.** Only the core (detector score 0.90 or more and quality 0.50 or more:
+     size in the analysed picture, sharpness, frontal) joins by the two rules above. Every other face that can be
+     compared then joins, as a leaf, a group of two core faces or more if it is at least 0.45 like one of them and
+     its mean similarity to the group's core faces passes the cohesion; otherwise it stays alone. A poorer face
+     never joins another one, starts a group or bridges two, so a dark or occluded face can no longer carry a
+     stranger into a group. The tree is built again from every face each time, so the order of a scan does not
+     change it.
    **Only faces that can be compared** go in: poor faces look alike to each other whoever they are, so false
    detections, dark faces on black backgrounds and faces lying down would make groups of their own. Left out,
    counted by reason: sideways (the photo needs turning), tilted or upside down (eye line over 30°), detector score
