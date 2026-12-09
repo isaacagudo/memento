@@ -96,7 +96,7 @@ def run(con, runner, all_cameras=False, everything=False, again=False, suggest_o
     run_id = cur.lastrowid
     con.commit()
     stats = {"run": run_id, "looked": 0, "turned": 0, "to_check": 0, "upright": 0, "none": 0, "failed": 0,
-             "total": len(todo), "stopped": False}
+             "clear_suggested": 0, "by_turns": {1: 0, 2: 0, 3: 0}, "total": len(todo), "stopped": False}
     if todo:
         log("%d photos to look at" % len(todo))
     for start in range(0, len(todo), batch):
@@ -119,8 +119,11 @@ def run(con, runner, all_cameras=False, everything=False, again=False, suggest_o
                 stats["failed"] += 1
                 continue
             state, turns = decide(v)
-            if state == "turn" and suggest_only:
-                state = "check"
+            if state == "turn":
+                stats["by_turns"][turns] += 1
+                if suggest_only:
+                    state = "check"
+                    stats["clear_suggested"] += 1
             if state == "turn":
                 prev = rotations.get(con, h)
                 _set_rotation(con, h, turns, now)
@@ -161,10 +164,12 @@ def _store(con, h, state, turns, prev, votes, run_id, now, error=None):
 
 def info(con, h):
     """What automatic rotation did or suggests for a photo, for the viewer; None if it never looked at it."""
-    r = con.execute("SELECT state, turns, prev, run, at FROM main.rot_auto WHERE hash = ?", (h,)).fetchone()
+    r = con.execute("SELECT state, turns, prev, run, at, votes FROM main.rot_auto WHERE hash = ?", (h,)).fetchone()
     if r is None:
         return None
-    return {"state": r[0], "turns": r[1], "prev": r[2], "run": r[3], "at": r[4]}
+    # clear: the faces agree (a suggestion only because the run was told to turn nothing)
+    clear = bool(r[5]) and decide(json.loads(r[5]))[0] == "turn"
+    return {"state": r[0], "turns": r[1], "prev": r[2], "run": r[3], "at": r[4], "clear": clear}
 
 
 def _row(con, h):

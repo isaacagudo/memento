@@ -67,7 +67,8 @@ Not in M1: selections, batches and every view that changes something.
   *Check rotation*. The viewer shows "Shown … automatically, from its faces · Undo", or for a suggestion "Turn it" /
   "Leave it as it is". A photo you undo, or turn yourself, is never turned automatically again. Command line:
   `memento autorotate [--worker URL | --models DIR] [--all-cameras] [--suggest-only] [--again] [--limit N]`,
-  `--list` and `--undo-run N`; it prints numbers only.
+  `--list` and `--undo-run N`; it prints numbers only. With "only suggest" (`--suggest-only`) the clear turns wait in
+  *Check rotation* too: the command counts them apart, and the viewer says "Its faces show it should be …".
 - **Restored photos** ([restore.md](restore.md)). A "✦ n" badge on the timeline marks photos with finished
   restorations, and the "✦ Restored" filter (filter bar, or "Your work → Restored" in the sidebar) shows only them.
   The **Restorations** tab lists the runs of every photo: pending ones in run order, then the latest finished.
