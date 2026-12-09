@@ -129,6 +129,7 @@ export interface AutoRotateInfo {
   prev: number;
   run: number | null;
   at: number | null;
+  clear: boolean; // the faces agree: a suggestion only because the run was told to turn nothing
 }
 
 export interface AutoRotateRun {

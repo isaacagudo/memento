@@ -67,7 +67,8 @@ Not in M1: selections, batches and every view that changes something.
   *Check rotation*. The viewer shows "Shown … automatically, from its faces · Undo", or for a suggestion "Turn it" /
   "Leave it as it is". A photo you undo, or turn yourself, is never turned automatically again. Command line:
   `memento autorotate [--worker URL | --models DIR] [--all-cameras] [--suggest-only] [--again] [--limit N]`,
-  `--list` and `--undo-run N`; it prints numbers only.
+  `--list` and `--undo-run N`; it prints numbers only. With "only suggest" (`--suggest-only`) the clear turns wait in
+  *Check rotation* too: the command counts them apart, and the viewer says "Its faces show it should be …".
 - **People** ([people.md](people.md), [ADR 0017](../adr/0017-people-tree-of-similar-faces.md)). The **People** tab
   finds the faces of every photo (optionally a range of dates first, from its middle outwards; *Stop* keeps what was
   found) and shows the groups of similar faces as cards. A group opens as a tree: its core face, the faces that

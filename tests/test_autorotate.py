@@ -164,8 +164,11 @@ def test_suggest_only_turns_nothing(library, db):
     _, _, files = library
     con = mdb.connect(db)
     stats = autorotate.run(con, FakeOrienter(), suggest_only=True, log=lambda *a: None)
-    assert stats["turned"] == 0 and stats["to_check"] == 3
+    assert stats["turned"] == 0 and stats["to_check"] == 3 and stats["clear_suggested"] == 2
+    assert stats["by_turns"] == {1: 1, 2: 1, 3: 0}
     assert con.execute("SELECT COUNT(*) FROM main.rotations").fetchone()[0] == 0
+    h = {k: blake(v) for k, v in files.items()}
+    assert autorotate.info(con, h["sideways"])["clear"] and not autorotate.info(con, h["unsure"])["clear"]
 
 
 @pytest.fixture()

@@ -104,7 +104,10 @@ export const QUEUE_LABELS: Record<string, [string, string]> = {
 // Automatic rotation from faces (ADR 0021): queue label and tooltip.
 export const ROTATION_LABELS: Record<string, [string, string]> = {
   turned_by_faces: ["Turned by faces", "Turned automatically because their faces were sideways or upside down"],
-  check_rotation: ["Check rotation", "The faces disagree on which way is up: a turn is suggested, not applied"],
+  check_rotation: [
+    "Check rotation",
+    "A turn suggested, not applied: the faces disagree, or the run was told to only suggest",
+  ],
 };
 
 // Weak photos (ADR 0019): queue label, tooltip, and the viewer's question.

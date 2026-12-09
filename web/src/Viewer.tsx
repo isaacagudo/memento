@@ -394,9 +394,11 @@ function Details({ a, facesPanel, onCompare, onRotate, onAuto, onMark, onCount, 
       )}
       {a.autorotate?.state === "check" && (
         <p className="dupnote">
-          {a.autorotate.turns
-            ? `Its faces suggest showing it ${TURNED[a.autorotate.turns]}, but they disagree.`
-            : "Its faces disagree on which way is up; it may be right as it is."}{" "}
+          {a.autorotate.clear
+            ? `Its faces show it should be ${TURNED[a.autorotate.turns]}.`
+            : a.autorotate.turns
+              ? `Its faces suggest showing it ${TURNED[a.autorotate.turns]}, but they disagree.`
+              : "Its faces disagree on which way is up; it may be right as it is."}{" "}
           {a.autorotate.turns > 0 && (
             <button className="link" onClick={() => onAuto("accept")}>
               Turn it

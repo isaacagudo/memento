@@ -428,8 +428,17 @@ def cmd_autorotate(args):
         sys.exit("Automatic rotation stopped: %s: %s" % (type(err).__name__, err))
     print("Run %d: looked at %d photos in %.0f s (%d thumbnails unreadable)."
           % (stats["run"], stats["looked"], stats["seconds"], stats["failed"]))
-    print("Turned: %d. To check (faces disagree): %d. Already upright: %d. No clear face: %d."
-          % (stats["turned"], stats["to_check"], stats["upright"], stats["none"]))
+    if args.suggest_only:
+        print("Turned: 0 (--suggest-only). To check: %d (%d clear turns, only suggested; %d where the faces "
+              "disagree). Already upright: %d. No clear face: %d."
+              % (stats["to_check"], stats["clear_suggested"], stats["to_check"] - stats["clear_suggested"],
+                 stats["upright"], stats["none"]))
+    else:
+        print("Turned: %d. To check (faces disagree): %d. Already upright: %d. No clear face: %d."
+              % (stats["turned"], stats["to_check"], stats["upright"], stats["none"]))
+    b = stats["by_turns"]
+    if any(b.values()):
+        print("Clear turns: %d right, %d upside down, %d left." % (b[1], b[2], b[3]))
     if stats["turned"]:
         print("Each one can be undone in the viewer; the whole run with: memento autorotate --undo-run %d"
               % stats["run"])
