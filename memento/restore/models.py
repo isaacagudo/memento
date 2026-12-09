@@ -22,7 +22,8 @@ OPENCV_ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/m
 @dataclass(frozen=True)
 class ModelInfo:
     id: str
-    kind: str          # "sr" (super-resolution), "face" (face restoration), "face-refs" (face restoration with
+    kind: str          # "deblur" (motion deblur, same size), "sr" (super-resolution), "face" (face restoration),
+                       # "face-refs" (face restoration with
                        # references of the same person) and its "refs-dict", "detector" or "recognizer"
     file: str
     sha256: str
@@ -76,9 +77,18 @@ MODELS = {m.id: m for m in (
               "45dc2c824b6f2cb47cd80536eb2e2d3de6d9e8a6a5577847cd52c2d962eecef3",
               "DMDNet reference reader", "CC BY-NC-SA 4.0 (non-commercial use only)",
               note="turns each reference into what DMDNet copies from", size=44946927, recommended=False),
+    ModelInfo("nafnet-reds", "deblur", "NAFNet-REDS-width64_384.onnx",
+              "6c49fc3b3f06b51879c9fd462d534bb9988c879dd2a29ab3635080f2d22018aa",
+              "NAFNet REDS", "MIT", 1, "removes motion blur; trained with JPEG artefacts, safest on old photos",
+              size=136776389, recommended=False),
+    ModelInfo("nafnet-gopro", "deblur", "NAFNet-GoPro-width64_384.onnx",
+              "43d83898bfa2444bb1ec80febee4edd1060fc1cf2e57242ab32101e03e137192",
+              "NAFNet GoPro", "MIT", 1, "removes motion blur; sharper on clean photos, can sharpen JPEG blocks",
+              size=136776389, recommended=False),
 )}
 
 FACE_MODEL, DETECTOR, RECOGNIZER = "codeformer", "yunet", "sface"
+DEBLUR_MODEL = "nafnet-reds"      # the default motion-deblur model (ADR 0018)
 REF_MODEL, REF_DICT = "dmdnet", "dmdnet-dict"
 
 
@@ -138,4 +148,4 @@ def sha256_file(path):
 def describe():
     """Public description of the models, for the API."""
     return [{"id": m.id, "kind": m.kind, "label": m.label, "licence": m.licence, "scale": m.scale, "note": m.note}
-            for m in MODELS.values() if m.kind in ("sr", "face", "face-refs")]
+            for m in MODELS.values() if m.kind in ("deblur", "sr", "face", "face-refs")]

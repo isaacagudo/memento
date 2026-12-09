@@ -35,7 +35,7 @@ photos because he cannot trust his memory. memento does the same with photos who
 | 🕰️ **Dates fixed in batches** | From file names, folders, neighbouring photos and camera clock offsets, always previewed and undoable | M3 |
 | 📦 **A clean library** | `YYYY/MM/` by date, deduplicated, tags written with ExifTool and verified, RAW kept with a JPEG | M3 |
 | 🗺️ **Places** | GPS from photos of the same event, GPX tracks, a map, and optional plugins that read clues in the picture | M4 |
-| 🪄 **Old photos restored** | Enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine. Turn sideways photos without touching the file. Mark the faces that matter, pick better faces of the same person from nearby photos as references, and restore those faces with them | M7 |
+| 🪄 **Old photos restored** | Remove the smear of photos shaken during a long exposure, enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine. Turn sideways photos without touching the file. Mark the faces that matter, pick better faces of the same person from nearby photos as references, and restore those faces with them | M7 |
 
 ## 🖼️ What it looks like
 
@@ -88,7 +88,8 @@ Optional restoration (M7): `memento models get` asks which models to download (E
 about 420 MB) into `~/memento-models` and checks each file's SHA-256. Then start `memento serve --models
 ~/memento-models`, or run `memento worker --listen <private ip> --provider coreml` on a faster machine (it offers the
 download itself on first start) and `memento serve --worker http://<that ip>:8766`. Restoring faces with references
-needs `memento models get dmdnet` too (380 MB, non-commercial licence). See [docs/features/restore.md](docs/features/restore.md).
+needs `memento models get dmdnet` too (380 MB, non-commercial licence); removing motion blur, `memento models get
+nafnet-reds` (137 MB, MIT). See [docs/features/restore.md](docs/features/restore.md).
 
 ## 🧭 How it works
 
@@ -135,7 +136,7 @@ flowchart LR
 | M4 | Events, places, GPX, map, location plugins with face blurring | |
 | M5 | Desktop wrapper, Windows, translations | |
 | M6 | Optional photo analysis: weak photos, subjects, similar pictures (local CLIP, optional model worker) | |
-| M7 | Optional photo restoration from the viewer: enlarge, restore faces, compare models (local models, optional model worker) | |
+| M7 | Optional photo restoration from the viewer: remove motion blur, enlarge, restore faces, compare models (local models, optional model worker) | |
 
 Details in [`docs/DESIGN.md`](docs/DESIGN.md#milestones).
 

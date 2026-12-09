@@ -116,7 +116,8 @@ finished one), `/api/restorations/<id>/stop` (`POST`), and the `restored` queue.
 `/api/assets/<hash>/faces` (`GET`, and `/scan` `POST`) and `/api/faces/<id>` (`PUT` important), `/refs` (`PUT`),
 `/suggestions` (`GET`), `/scan-nearby` (`POST`) and `/crop` (`GET`) ([ADR 0015](adr/0015-faces-and-references-for-restoration.md));
 restoring with them adds `references` to a run and `/api/restorations/<id>/faces/<face>` (`GET`)
-([ADR 0016](adr/0016-faces-restored-with-their-references.md)).
+([ADR 0016](adr/0016-faces-restored-with-their-references.md)); motion deblur adds `deblur` to a run
+([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
 near duplicates, previews, raw tags, restoration runs and faces, `restore/` with the restoration models, engine,
@@ -174,7 +175,8 @@ before any fix is possible.
    pictures from CLIP embeddings, with an optional model worker on a faster machine
    ([features/vision.md](features/vision.md), [ADR 0012](adr/0012-local-photo-analysis-with-clip.md)).
 8. **M7 — Photo restoration** (optional extra, independent of M2–M6): from the viewer, enlarge a photo with a choice
-   of models and restore its faces, on the model worker or locally; results are compared side by side and kept as
+   of models and restore its faces, optionally removing motion blur first
+   ([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)), on the model worker or locally; results are compared side by side and kept as
    new copies ([features/restore.md](features/restore.md),
    [ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)). The important faces can be restored with
    references of the same person chosen from nearby photos ([features/faces.md](features/faces.md), ADRs
