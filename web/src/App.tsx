@@ -3,7 +3,7 @@
 // (#view=duplicates&group=<hash>&asset=<hash>).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, Days, Filters, Item, NO_FILTERS, Queue, RestoreOverview, Summary } from "./api";
+import { api, Days, faceUrl, Filters, Item, NO_FILTERS, Picking, Queue, RestoreOverview, Summary } from "./api";
 import { count, QUEUE_LABELS } from "./format";
 import { Duplicates } from "./Duplicates";
 import { RestoreQueue } from "./RestoreQueue";
@@ -46,6 +46,7 @@ export function App() {
   const [patches, setPatches] = useState<Record<string, Partial<Item>>>({}); // viewer changes, shown at once
   const [queue, setQueue] = useState<RestoreOverview | null>(null); // every photo's restoration runs
   const [queueStamp, setQueueStamp] = useState(0); // bumped to read the runs again
+  const [picking, setPicking] = useState<Picking | null>(null); // choosing references for a face (ADR 0015)
   const open = route.asset;
   const pending = queue?.active.length ?? 0;
 
@@ -311,7 +312,30 @@ export function App() {
         </main>
       </div>
       {open && (
-        <Viewer hash={open} filters={filters} onClose={close} onGo={go} onCompare={compare} onPatch={patch} />
+        <Viewer
+          hash={open}
+          filters={filters}
+          onClose={close}
+          onGo={go}
+          onCompare={compare}
+          onPatch={patch}
+          picking={picking}
+          onPicking={setPicking}
+        />
+      )}
+      {picking && !open && (
+        <div className="pickbar">
+          <img src={faceUrl(picking.face)} alt="" />
+          <span>
+            Choosing references for this face: open any photo and use “+ Add” under a face of the same person.
+          </span>
+          <button className="link" onClick={() => go(picking.hash)}>
+            Back to its photo
+          </button>
+          <button className="link" onClick={() => setPicking(null)}>
+            Done
+          </button>
+        </div>
       )}
     </div>
   );
