@@ -8,6 +8,7 @@ import { count, QUALITY_QUEUE, QUEUE_LABELS } from "./format";
 import { AutoRotate } from "./AutoRotate";
 import { Duplicates } from "./Duplicates";
 import { People } from "./People";
+import { restoreStatus } from "./Restore";
 import { RestoreQueue } from "./RestoreQueue";
 import { Timeline } from "./Timeline";
 import { Viewer } from "./Viewer";
@@ -54,6 +55,14 @@ export function App() {
   const [picking, setPicking] = useState<Picking | null>(null); // choosing references for a face (ADR 0015)
   const open = route.asset;
   const pending = queue?.active.length ?? 0;
+  // with a model worker the Restorations page is always reachable: it holds the worker's updates (ADR 0023)
+  const [onWorker, setOnWorker] = useState(false);
+  useEffect(() => {
+    restoreStatus().then(
+      (s) => setOnWorker(!!s.where?.startsWith("worker at")),
+      () => undefined,
+    );
+  }, []);
 
   useEffect(() => {
     api.summary(filters.nonpersonal).then(setSummary, (e) => setError(String(e)));
@@ -137,7 +146,7 @@ export function App() {
           >
             People
           </button>
-          {queue && (pending > 0 || queue.recent.length > 0) && (
+          {queue && (pending > 0 || queue.recent.length > 0 || onWorker) && (
             <button
               className={route.view === "restorations" ? "on" : ""}
               title="Restoration runs of every photo: running, queued and finished lately"

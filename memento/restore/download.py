@@ -67,8 +67,9 @@ def choose(folder, ask=input, out=sys.stdout):
     return list(dict.fromkeys(picked))
 
 
-def fetch(model_id, folder, out=sys.stdout, opener=urllib.request.urlopen):
-    """Download one model into folder, checked by SHA-256. Returns False when it was already there."""
+def fetch(model_id, folder, out=sys.stdout, opener=urllib.request.urlopen, on_bytes=None):
+    """Download one model into folder, checked by SHA-256. Returns False when it was already there.
+    on_bytes(done, total) follows the download (the worker's progress, ADR 0023)."""
     m = MODELS[model_id]
     folder = os.path.abspath(os.path.expanduser(folder))
     dest = os.path.join(folder, m.file)
@@ -89,6 +90,8 @@ def fetch(model_id, folder, out=sys.stdout, opener=urllib.request.urlopen):
                 break
             f.write(chunk)
             done += len(chunk)
+            if on_bytes:
+                on_bytes(done, total)
             pct = int(100 * done / total) if total else 0
             if total and pct // 10 != shown // 10 and getattr(out, "isatty", lambda: False)():
                 shown = pct

@@ -92,5 +92,5 @@ def test_worker_without_models_says_how_to_get_them(tmp_path, monkeypatch):
     pytest.importorskip("cv2")
     monkeypatch.setattr("sys.stdin", io.StringIO(""))
     with pytest.raises(SystemExit) as err:
-        main(["worker", "--models", str(tmp_path / "empty"), "--token-file", str(tmp_path / "token")])
+        main(["worker", "--models", str(tmp_path / "empty"), "--token-file", str(tmp_path / "token"), "--no-download"])
     assert "memento models get" in str(err.value)

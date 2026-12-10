@@ -84,6 +84,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
   const [deblurOn, setDeblurOn] = useState(suggestDeblur);
   const [deblur, setDeblur] = useState("nafnet-reds");
   const [passes, setPasses] = useState(1); // a second pass can sharpen more; judge it on the photo
+  const [provider, setProvider] = useState(""); // "": the worker's default; else cpu or coreml for this run (ADR 0023)
   const [busy, setBusy] = useState(false);
   const loaded = useRef(""); // the photo whose runs are in 'jobs'
 
@@ -145,8 +146,15 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
     ((model !== "" && mp > status.max_megapixels) ||
       (useDeblur && mp > (status.max_deblur_megapixels ?? status.max_megapixels)));
   const maxScale = model === "" ? 1 : (models.find((m) => m.id === model)?.scale ?? 4);
-  const speeds = status?.seconds_per_megapixel ?? {};
-  const steps = [model ? speeds[model] : 0, useDeblur && speeds[deblur] != null ? speeds[deblur] * passes : useDeblur ? undefined : 0];
+  const allSpeeds = status?.seconds_per_megapixel ?? {};
+  // runs that asked for a provider are timed apart from the others (ADR 0023)
+  const speed = (id: string): number | undefined => {
+    if (!provider) return allSpeeds[id];
+    return allSpeeds[`${id}@${provider}`] ?? (provider === status?.provider ? allSpeeds[id] : undefined);
+  };
+  const providers = status?.providers ?? [];
+  const deblurSpeed = speed(deblur);
+  const steps = [model ? speed(model) : 0, useDeblur && deblurSpeed != null ? deblurSpeed * passes : useDeblur ? undefined : 0];
   const estimate = mp && steps.every((x) => x != null) && steps.some((x) => x) ? steps.reduce((a, b) => a + b, 0) * mp : null;
 
   useEffect(() => {
@@ -164,7 +172,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
     setBusy(true);
     setError("");
     api
-      .restore(hash, model || null, scale, faces, withRefs, useDeblur ? deblur : null, useDeblur ? passes : 1)
+      .restore(hash, model || null, scale, faces, withRefs, useDeblur ? deblur : null, useDeblur ? passes : 1, provider || null)
       .then(
         () => undefined,
         (e) => setError(String(e)),
@@ -197,6 +205,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
           <p className="muted small">
             Runs on {status.where}
             {status.provider ? ` (${status.provider})` : ""}. The result is a new picture; the original is not changed.
+            {status.restarting ? ` The worker is restarting (${status.restarting}); runs wait for it.` : ""}
           </p>
           <div className="restore-form">
             {deblurModels.length > 0 && (
@@ -213,6 +222,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
                     {deblurReady.map((m) => (
                       <option key={m.id} value={m.id} title={m.licence}>
                         {m.label}: {m.note}
+                        {firstDownload(m)}
                       </option>
                     ))}
                   </select>
@@ -241,6 +251,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
                 {sr.map((m) => (
                   <option key={m.id} value={m.id} title={m.licence}>
                     {m.label}: {m.note}
+                    {firstDownload(m)}
                   </option>
                 ))}
                 {(faceModel?.available || useDeblur) && (
@@ -285,6 +296,19 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
                 {!refModel?.available && (
                   <span className="muted"> · needs the DMDNet model on the worker: memento models get dmdnet</span>
                 )}
+              </label>
+            )}
+            {providers.length > 1 && (
+              <label title="Where the models run for this photo: CoreML is faster on a Mac, the CPU is the safe choice when CoreML gives odd results">
+                Run on
+                <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+                  <option value="">Worker default ({providerLabel(status.provider ?? "cpu")})</option>
+                  {providers.map((p) => (
+                    <option key={p} value={p}>
+                      {providerLabel(p)}
+                    </option>
+                  ))}
+                </select>
               </label>
             )}
             <button
@@ -361,6 +385,12 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
     </details>
   );
 }
+
+const providerLabel = (p: string) => ({ cpu: "CPU", coreml: "CoreML", cuda: "CUDA" })[p] ?? p;
+
+// A model the worker does not have yet: it downloads it the first time a run needs it (ADR 0023).
+const firstDownload = (m: RestoreModel) =>
+  m.present === false && m.size ? ` (downloads ${Math.round(m.size / 1e6)} MB the first time)` : "";
 
 // What the run compared did with a face: the references it used then, not those chosen now.
 const usedRefs = (n: number) => (n ? `with ${n} reference${n === 1 ? "" : "s"}` : "without references");
