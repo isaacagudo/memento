@@ -133,8 +133,8 @@ def test_poor_faces_are_left_out(tmp_path):
     v = np.eye(128)[0]
     _add(con, "turned", v, roll=88)
     _add(con, "upside", v, roll=178)
-    _add(con, "small", v, px=20)
-    poor = [("unsure", "score", 0.7), ("dark", "sharpness", 5.0), ("profile", "yaw", 0.6)]
+    _add(con, "small", v, px=15)
+    poor = [("unsure", "score", 0.5), ("dark", "sharpness", 5.0), ("profile", "yaw", 0.6)]
     for h, col, val in poor:
         f = _add(con, h, v)
         con.execute("UPDATE faces SET %s = ? WHERE id = ?" % col, (val, f))
@@ -146,15 +146,15 @@ def test_poor_faces_are_left_out(tmp_path):
     assert con.execute("SELECT 1 FROM ppl_faces WHERE face = ?", (big,)).fetchone() is None
     # each reason can be looked at, nearest to coming in first, with what left the face out
     small = people.left_out_faces(con, "small")
-    assert small["total"] == 2 and small["threshold"] == 32 and [round(f["value"]) for f in small["items"]] == [20, 11]
-    assert [round(f["value"]) for f in people.left_out_faces(con, "small", worst=True)["items"]] == [11, 20]
-    assert people.left_out_faces(con, "unsure")["items"][0]["value"] == 0.7
+    assert small["total"] == 2 and small["threshold"] == 20 and [round(f["value"]) for f in small["items"]] == [15, 11]
+    assert [round(f["value"]) for f in people.left_out_faces(con, "small", worst=True)["items"]] == [11, 15]
+    assert people.left_out_faces(con, "unsure")["items"][0]["value"] == 0.5
     with pytest.raises(ValueError):
         people.left_out_faces(con, "ugly")
     # a looser threshold lets them in, and stays for the next build (a scan builds with it)
-    info = people.build(con, **dict(people.settings(con), gate={"min_px": 16, "min_score": 0.6}))
+    info = people.build(con, **dict(people.settings(con), gate={"min_px": 12, "min_score": 0.4}))
     assert info["left_out"]["small"] == 1 and "unsure" not in info["left_out"] and info["faces"] == 5
-    assert people.settings(con)["gate"] == dict(people.GATE, min_px=16, min_score=0.6)
+    assert people.settings(con)["gate"] == dict(people.GATE, min_px=12, min_score=0.4)
     with pytest.raises(ValueError):
         people.build(con, gate={"min_size": 3})
     # faces found after the build: the tree says it is behind
@@ -177,6 +177,7 @@ def test_poor_faces_only_join_firm_groups(tmp_path):
     leaf = poor("leaf", e[0] + 0.5 * e[20])                       # clearly P: joins as a leaf
     dark = poor("dark", 0.4 * e[0] + 0.9 * e[1])                 # 0.4 like P: too little for a poor face
     shades = poor("shades", 0.35 * e[0] + 0.9 * e[1] + 0.2 * e[2])   # like 'dark', both poor: never together
+    lucky = poor("lucky", 0.3 * e[0] + 0.74 * e[10] + 0.6 * e[3])     # 0.50 like one good face, 0.29 the others
     single = _add(con, "q", e[5])
     lone = poor("q-poor", e[5] + 0.2 * e[6])                     # Q has one good face only: no group
     info = people.build(con)
@@ -184,9 +185,9 @@ def test_poor_faces_only_join_firm_groups(tmp_path):
     g = _groups(con)
     assert set(good) | {leaf} in g.values()
     assert all(con.execute("SELECT grp FROM ppl_faces WHERE face = ?", (f,)).fetchone()[0] is None
-               for f in (dark, shades, single, lone))
+               for f in (dark, shades, single, lone, lucky))
     info = people.build(con, gate={"core_quality": 0})            # all in the core: the old behaviour
-    assert info["core"] == 9 and info["groups"] >= 2
+    assert info["core"] == 10 and info["groups"] >= 2
 
 
 class ClipRunner:

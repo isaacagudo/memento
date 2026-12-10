@@ -37,15 +37,17 @@ looks like B and B like C, so A and C end up together.
    - **Never two faces of one photo** in one branch.
    - **Groups grow from the best faces.** Only the core (detector score 0.90 or more and quality 0.50 or more:
      size in the analysed picture, sharpness, frontal) joins by the two rules above. Every other face that can be
-     compared then joins, as a leaf, a group of two core faces or more if it is at least 0.45 like one of them and
-     its mean similarity to the group's core faces passes the cohesion; otherwise it stays alone. A poorer face
+     compared then joins, as a leaf, a group of two core faces or more if it is at least 0.50 like one of them, its
+     mean similarity to the group's core faces passes the cohesion, and its nearest core faces vote for that group:
+     at least 2 of its 10 nearest (from 0.363) are in it, twice as many as in any other group, so one lucky pair
+     with a blurred or disguised face is not enough; otherwise it stays alone. A poorer face
      never joins another one, starts a group or bridges two, so a dark or occluded face can no longer carry a
      stranger into a group. The tree is built again from every face each time, so the order of a scan does not
      change it.
    **Only faces that can be compared** go in: poor faces look alike to each other whoever they are, so false
    detections, dark faces on black backgrounds and faces lying down would make groups of their own. Left out,
    counted by reason: sideways (the photo needs turning), tilted or upside down (eye line over 30°), detector score
-   under 0.8, under 32 px wide in the analysed picture, sharpness under 15 (blurred or dark), and profiles (yaw
+   under 0.6, under 20 px wide in the analysed picture, sharpness under 15 (blurred or dark), and profiles (yaw
    over 0.45). Faces **like many faces** are left out too: a face that is among the 10 nearest of more than 30
    faces of other photos without being surely like them (under 0.50) sits near the middle of every face (an
    object, a statue, a blur) and would glue different people with joins of 0.40-0.45 that each look probable. A
@@ -56,12 +58,12 @@ looks like B and B like C, so A and C end up together.
    blurred, dark or noisy face holds the detail of a much smaller one. Each face's thumbnail is measured once
    (`face_detail`): its effective width is the smallest width it can be reduced to and enlarged back losing little
    of its contrast, noise discounted (Immerkaer's estimate). Under 20 px a face is left out (*low detail*); the core
-   needs 28. Brightness is kept but not used: a threshold on it would also hit dark skin.
+   needs 24. Brightness is kept but not used: a threshold on it would also hit dark skin.
    **What a face is, by CLIP** (`memento people --kinds`, on a worker or locally with the CLIP files): the
    detector also finds faces in statues, paintings, toys, animals and some objects, and no threshold of quality
    tells them from people. CLIP (the photo-analysis model, ADR 0019) looks at each face's 112 px thumbnail once
    (`face_clip`); zero-shot scores against two groups of prompts leave out faces less than 0.50 likely a real
-   person ("not a person", with the likeliest kind) and keep faces more than 0.90 likely covered (sunglasses, a
+   person ("not a person", with the likeliest kind) and keep faces more than 0.70 likely covered (sunglasses, a
    mask, a hand) out of the core. Faces CLIP has not looked at are kept.
    **Next: votes for the faces left over.** The faces left out or alone are a minority in recent photos and videos.
    Once the groups are firm (named, phase 2), each leftover face will be compared with every face of every group:

@@ -46,25 +46,27 @@ def strength(sim):
 # Faces the tree compares. A poor face's identity vector says little about who it is, and poor faces look alike
 # to each other: false detections (a wheel, an animal), dark faces on black backgrounds and faces lying down end up
 # in groups of their own. They are left out of the tree, counted by reason.
-MIN_SCORE = 0.80        # detector confidence (faces are kept from 0.6)
-MIN_PX = 32             # face width in the analysed picture (at most 1,600 px on its longest side)
+MIN_SCORE = 0.60        # detector confidence (faces are kept from 0.6): poorer faces are only leaves anyway
+MIN_PX = 20             # face width in the analysed picture (at most 1,600 px on its longest side)
 MIN_SHARPNESS = 15.0    # Laplacian variance of the aligned face: lower is a blurred or very dark face
 MAX_ROLL = 30.0         # degrees of the eye line: more is a face lying down or upside down
 MAX_YAW = 0.45          # nose offset along the eye line: more is a face in profile
 MIN_DETAIL = 20         # effective width (face_detail): less is a face with too little real detail to compare
-CORE_DETAIL = 28        # and the core needs at least this much
+CORE_DETAIL = 24        # and the core needs at least this much
 MIN_PERSON = 0.50       # CLIP: a face less likely a real person than this is a statue, a painting, an animal...
-MAX_COVERED = 0.90      # CLIP: a face more likely covered (sunglasses, a mask, a hand) is never in the core
+MAX_COVERED = 0.70      # CLIP: a face more likely covered (sunglasses, a mask, a hand) is never in the core
 CORE_SCORE = 0.90       # the core of the tree: faces the detector is this sure of,
 CORE_QUALITY = 0.50     # and this good (size in the analysed picture, sharpness, frontal: faces.quality)
-ATTACH = 0.45           # any other face only joins a group of 2 core faces or more, at least this similar to one
+ATTACH = 0.50           # any other face only joins a group of 2 core faces or more, at least this similar to one
+ATTACH_VOTES = 2        # and only if this many of its nearest core faces (from fx.SAME) are of that group, twice as
+                        # many as of any other group: one lucky pair is not enough
 MAX_LOOKALIKES = 30     # faces of other photos that have it among their K_NEAR nearest, below SURE: more is a
                         # "face like everyone's" (an object, a statue, a blur) that would glue different people
 
 
 GATE = {"min_score": MIN_SCORE, "min_px": MIN_PX, "min_sharpness": MIN_SHARPNESS, "max_roll": MAX_ROLL,
         "max_yaw": MAX_YAW, "max_lookalikes": MAX_LOOKALIKES, "core_score": CORE_SCORE, "core_quality": CORE_QUALITY,
-        "attach": ATTACH, "min_person": MIN_PERSON, "max_covered": MAX_COVERED,
+        "attach": ATTACH, "attach_votes": ATTACH_VOTES, "min_person": MIN_PERSON, "max_covered": MAX_COVERED,
         "min_detail": MIN_DETAIL, "core_detail": CORE_DETAIL}
 LIKE_MANY = "like many faces"
 NOT_PERSON = "not a person"
@@ -338,7 +340,7 @@ def _lookalikes(vecs, pid, link):
 
 def _attachments(vecs, pid, core, attach):
     """(face not in the core, core face, similarity) for each face outside the core and its K_NEAR most similar core
-    faces of other photos, at least 'attach' similar; most similar first."""
+    faces of other photos, at least 'attach' similar (the candidates that vote); most similar first."""
     import numpy as np
 
     weak, good = np.flatnonzero(~core), np.flatnonzero(core)
@@ -448,11 +450,23 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
         merge(i, j, s, c)
 
     # 2. every other face joins a group of 2 core faces or more as a leaf, or stays alone: it never joins another
-    # such face, starts a group or bridges two
+    # such face, starts a group or bridges two. Its nearest core faces vote: the group needs attach_votes of them,
+    # twice as many as any other group, and one at least 'attach' like it.
     attached = 0
-    for w, i, s in _attachments(vecs, pid, core, gate["attach"]):
-        rw, ri = root(w), root(i)
-        if rw != w or size[w] > 1 or csize[ri] < 2:
+    near = collections.defaultdict(list)
+    for w, i, s in _attachments(vecs, pid, core, fx.SAME):
+        near[w].append((i, s))
+    for w in sorted(near, key=lambda w: -near[w][0][1]):
+        votes = collections.Counter(root(i) for i, _ in near[w] if csize[root(i)] >= 2)
+        if not votes:
+            continue
+        (ri, v1), *rest = votes.most_common()
+        if v1 < gate["attach_votes"] or v1 < 2 * (rest[0][1] if rest else 0):
+            refused["few votes"] += 1
+            continue
+        i, s = max((x for x in near[w] if root(x[0]) == ri), key=lambda x: x[1])
+        if s < gate["attach"]:
+            refused["few votes"] += 1
             continue
         if int(pid[w]) in photos[ri]:
             refused["same photo"] += 1

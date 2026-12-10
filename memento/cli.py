@@ -777,8 +777,8 @@ def main(argv=None):
     p.add_argument("--link", type=float, help="least similarity of a pair that joins: 0.25" + kept)
     p.add_argument("--cohesion", type=float,
                    help="least mean similarity between two branches that join: 0.30" + kept)
-    p.add_argument("--min-score", type=float, help="faces in the tree: least detector score, 0.80" + kept)
-    p.add_argument("--min-px", type=float, help="faces in the tree: least width in the analysed picture, 32" + kept)
+    p.add_argument("--min-score", type=float, help="faces in the tree: least detector score, 0.60" + kept)
+    p.add_argument("--min-px", type=float, help="faces in the tree: least width in the analysed picture, 20" + kept)
     p.add_argument("--min-sharpness", type=float, help="faces in the tree: least sharpness, 15" + kept)
     p.add_argument("--max-roll", type=float, help="faces in the tree: most tilt of the eyes in degrees, 30" + kept)
     p.add_argument("--max-yaw", type=float, help="faces in the tree: most turn towards a profile, 0.45" + kept)
@@ -786,16 +786,18 @@ def main(argv=None):
                    help="faces in the tree: like at most this many faces of other photos, 30" + kept)
     p.add_argument("--min-detail", type=int,
                    help="faces in the tree: least effective width, the real detail in px (8-60), 20" + kept)
-    p.add_argument("--core-detail", type=int, help="core of the tree: least effective width in px, 28" + kept)
+    p.add_argument("--core-detail", type=int, help="core of the tree: least effective width in px, 24" + kept)
     p.add_argument("--min-person", type=float,
                    help="faces in the tree: least CLIP chance of a real person (with --kinds), 0.50" + kept)
     p.add_argument("--max-covered", type=float,
-                   help="core of the tree: most CLIP chance of sunglasses, a mask or a hand, 0.90" + kept)
+                   help="core of the tree: most CLIP chance of sunglasses, a mask or a hand, 0.70" + kept)
     p.add_argument("--core-score", type=float, help="core of the tree: least detector score, 0.90" + kept)
     p.add_argument("--core-quality", type=float,
                    help="core of the tree: least quality (size, sharpness, frontal; 0-1), 0.50" + kept)
     p.add_argument("--attach", type=float,
-                   help="other faces join a group only this similar to one of its core faces, 0.45" + kept)
+                   help="other faces join a group only this similar to one of its core faces, 0.50" + kept)
+    p.add_argument("--attach-votes", type=int,
+                   help="and only if this many of their nearest core faces are of that group, 2" + kept)
     p.add_argument("--worker", metavar="URL", help="find the faces on a model worker, e.g. http://192.168.64.1:8766")
     p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
                    help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)
