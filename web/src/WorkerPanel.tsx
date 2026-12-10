@@ -65,7 +65,7 @@ export function WorkerPanel() {
       <summary>
         Model worker
         {h && !h.error ? ` · memento ${h.version ?? ""}${h.commit ? ` (${short(h.commit)})` : ""}` : ""}
-        {h?.restarting ? " · restarting" : ""}
+        {h?.restarting ? " · restarting" : u?.phase && u.phase !== "idle" ? ` · ${u.phase}` : ""}
       </summary>
       {!info && !error && <p className="muted small">Asking the worker…</p>}
       {h?.error && <p className="flag small">The worker does not answer: {h.error}</p>}

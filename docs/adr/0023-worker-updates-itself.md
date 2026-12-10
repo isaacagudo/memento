@@ -66,3 +66,6 @@ fresh process is the only reliable way to run new code.
 - Between installing a commit and restarting, the old process finishes its run with modules it loaded at start; the
   worker imports every module a run may need before serving, so it never mixes in the new files.
 - Loading a model on both providers uses memory for each; a restart frees it.
+- The check after an install also imports the updater itself, so a commit from before this decision is refused and
+  the running one is put back: the worker never installs code that could not update it again. Going back that far
+  means reinstalling by hand.

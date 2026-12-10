@@ -200,7 +200,10 @@ class Updater:
         return {"available": self.why_not is None, "reason": self.why_not, "branch": self.branch,
                 "commit": self.commit, "source": source(), "every_minutes": round(self.every / 60) if self.every else 0,
                 "phase": self.phase, "target": self.target, "error": self.error, "log": self.log_tail or None,
-                "last_check": st.get("last_check"), "latest": st.get("latest"), "history": st.get("history", []),
+                "last_check": st.get("last_check"),
+                "latest": (st.get("latest") or {}).get("sha") if (st.get("latest") or {}).get("branch") == self.branch
+                else None,
+                "history": st.get("history", []),
                 "rolled_back": st.get("rolled_back")}
 
     def start(self):
@@ -264,7 +267,7 @@ class Updater:
         branch = self.branch
         self.phase, self.error, self.target = "checking", None, None
         sha = self.installer.resolve(branch)
-        st = self.state.update(last_check=time.time(), latest=sha)
+        st = self.state.update(last_check=time.time(), latest={"branch": branch, "sha": sha})
         if sha == self.commit:
             self.phase = "up to date"
             return
