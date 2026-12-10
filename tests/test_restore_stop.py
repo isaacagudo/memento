@@ -30,11 +30,11 @@ def tiny_runner(tmp_path, monkeypatch):
     monkeypatch.setitem(models.MODELS, info.id, models.ModelInfo(**dict(info.__dict__, sha256=models.sha256_file(path))))
     real = tiling.upscale_tiled
 
-    def slow(img, infer, scale=4, tile=128, overlap=16, on_tile=None):
+    def slow(img, infer, scale=4, tile=128, overlap=16, on_tile=None, report=None):
         def step(done, total):
             time.sleep(0.004)
             on_tile(done, total)
-        return real(img, infer, scale, tile, overlap, on_tile=step if on_tile else None)
+        return real(img, infer, scale, tile, overlap, on_tile=step if on_tile else None, report=report)
     monkeypatch.setattr(tiling, "upscale_tiled", slow)
     return engine.LocalRunner(engine.Restorer(models.ModelDir(tmp_path), engine.Backend("cpu", threads=1)))
 

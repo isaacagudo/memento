@@ -57,6 +57,43 @@ def test_tiled_upscale_matches_the_whole_picture():
     assert np.array_equal(out, img.repeat(4, axis=0).repeat(4, axis=1))
 
 
+def test_tiles_where_the_model_blows_up_keep_the_picture():
+    from memento.restore.tiling import GUARD_FADE, GUARD_MARGIN, _dilate, upscale_tiled
+
+    rng = np.random.default_rng(2)
+    img = rng.integers(60, 200, (64, 80, 3), dtype=np.uint8)
+
+    def broken(x):                       # same size, but wild values in a small spot of the picture
+        y = x.copy()
+        if x.shape[2] > 40:
+            y[:, :, 20:23, 30:34] = 9.0
+            y[:, 1, 25, 36] = np.nan
+        return y
+    report = {}
+    out = upscale_tiled(img, broken, scale=1, tile=48, overlap=8, report=report)
+    assert report["guarded"] > 0 and out.dtype == np.uint8
+    # nothing saturated: the input is kept where the model went wild, and everywhere else
+    assert np.array_equal(out, img)
+    m = np.zeros((9, 9), bool)
+    m[4, 4] = True
+    assert _dilate(m, 2).sum() == 25 and GUARD_MARGIN > 0 and GUARD_FADE > 0
+
+
+def test_guard_fades_into_the_model_output():
+    from memento.restore.tiling import GUARD_FADE, GUARD_MARGIN, guard
+
+    size, c = 100, 50
+    patch = np.full((size, size, 3), 0.5, np.float32)
+    res = np.full((size, size, 3), 0.8, np.float32)
+    res[c, c] = 5.0
+    out, n = guard(res, patch, 1)
+    assert n == 1 and np.isclose(out[c, c, 0], 0.5) and np.isclose(out[c, c + GUARD_MARGIN, 0], 0.5)
+    assert 0.5 < out[c, c + GUARD_MARGIN + GUARD_FADE // 2, 0] < 0.8      # in the fade
+    assert np.isclose(out[0, 0, 0], 0.8)
+    same, n = guard(np.full((8, 8, 3), 0.3, np.float32), patch[:8, :8], 1)
+    assert n == 0 and np.allclose(same, 0.3)
+
+
 # ---- options ----
 
 @pytest.mark.parametrize("kw, ok", [
