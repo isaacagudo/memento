@@ -24,8 +24,9 @@ changes; a new record supersedes it and the old one's status points to the new o
 | [0016](0016-faces-restored-with-their-references.md) | Faces restored with the references the user chose, by DMDNet on the worker | Accepted |
 | [0017](0017-people-tree-of-similar-faces.md) | People: every photo's faces, grouped in a tree that keeps the pair of faces behind each join | Accepted |
 | [0018](0018-motion-deblur-before-enlarging.md) | Motion deblur as an optional first step of a restoration run | Accepted, amended by 0019 |
-| [0019](0019-weak-photo-flags-from-clip-scores.md) | Weak-photo flags from CLIP scores, with the user's marks, and the deblur step suggested for blurry photos | Accepted |
+| [0019](0019-weak-photo-flags-from-clip-scores.md) | Weak-photo flags from CLIP scores, with the user's marks, and the deblur step suggested for blurry photos | Superseded in part by 0022 |
 | [0021](0021-automatic-rotation-from-faces.md) | Sideways photos turned automatically from their faces, each turn undoable | Accepted |
+| [0022](0022-photos-that-need-improvement-from-musiq.md) | Photos that need an improvement: a MUSIQ score of a 1024 px preview, a cut-off the user sets, plain measures for the reason | Accepted |
 
 
 Decisions about the media index and non-personal images live in

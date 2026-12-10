@@ -433,6 +433,7 @@ class Restorer:
         self._lock = threading.Lock()
         self._analyzer = None
         self._clip = None
+        self._musiq = None
         self._orienter = None
         self._deblurred = {}    # (picture digest, model, passes) -> deblurred picture, the latest DEBLUR_CACHE
 
@@ -459,6 +460,14 @@ class Restorer:
                 from ..vision.clip import Clip
                 self._clip = Clip(self.models, self.backend)
             return self._clip
+
+    def musiq(self):
+        """MUSIQ for weak photos (ADR 0022), created on first use."""
+        with self._lock:
+            if self._musiq is None:
+                from ..vision.musiq import Musiq
+                self._musiq = Musiq(self.models, self.backend)
+            return self._musiq
 
     def _session(self, model_id):
         with self._lock:
@@ -652,6 +661,15 @@ class LocalRunner:
         with self._clip_busy:
             return self.restorer.clip().texts(prompts)
 
+    def quality(self, blobs):
+        """MUSIQ scores of previews (ADR 0022): ([score or None], [None or error]) per picture. On the CPU, about
+        half a second per 1024 px preview; not queued behind a restoration."""
+        with self._clip_busy:
+            t = time.perf_counter()
+            scores, errors = self.restorer.musiq().scores(blobs)
+            log.debug("quality: %d pictures, %.2f s", len(blobs), time.perf_counter() - t)
+            return scores, errors
+
     def run(self, png, opts: Options, references: References = None):
         with self._busy:
             t = time.perf_counter()
@@ -769,6 +787,13 @@ class WorkerClient:
         body, _ = self._request("/embed-text", data=json.dumps({"prompts": list(prompts)}).encode(), timeout=300,
                                 content_type="application/json")
         return unpack_vectors(json.loads(body))
+
+    def quality(self, blobs):
+        from ..vision.wire import pack_pictures
+
+        body, _ = self._request("/quality", data=pack_pictures(blobs), timeout=600, content_type="application/zip")
+        out = json.loads(body)
+        return out["scores"], out.get("errors") or [None] * len(blobs)
 
     def run(self, png, opts: Options, references: References = None):
         t = time.perf_counter()

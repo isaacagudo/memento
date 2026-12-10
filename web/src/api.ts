@@ -39,6 +39,7 @@ export interface Summary {
   version: string;
   exiftool: string | null;
   vision: VisionSummary;
+  quality: QualitySummary;
   autorotate: AutoRotateSummary;
 }
 
@@ -53,10 +54,32 @@ export type Queue =
   | "restored"
   | "turned_by_faces"
   | "check_rotation"
-  | WeakFlag;
+  | "needs_improvement";
 
 // Weak photos found by photo analysis with CLIP (ADR 0012, ADR 0019).
 export type WeakFlag = "blurry" | "bad_quality" | "dim_indoors";
+
+// Photos that need an improvement: MUSIQ scores of a 1024 px preview, plain measures for the reason (ADR 0022).
+export interface QualitySummary {
+  rated: number;
+  failed: number;
+  cutoff: number; // photos scoring below it are in the queue
+}
+
+export type QualityReason = "small" | "compressed" | "dark" | "blurred";
+
+export interface QualityInfo {
+  rated: boolean;
+  error: string | null;
+  score: number | null; // MUSIQ, about 0 (bad) to 100
+  cutoff: number;
+  flagged: boolean; // under the cut-off, or marked yes by the user (a "no" mark wins)
+  mark: boolean | null;
+  reasons: QualityReason[]; // a hint from the measures, only when flagged
+  megapixels: number | null;
+  jpeg_quality: number | null;
+  suggest_deblur: boolean; // the Restore panel ticks "Correct motion blur first"
+}
 
 export interface VisionSummary {
   analyzed: number;
@@ -106,6 +129,7 @@ export interface AssetDetail {
   instances: Instance[];
   duplicates: Membership;
   vision: VisionInfo | null; // null: not analysed
+  quality: QualityInfo | null; // null: not rated
   autorotate: AutoRotateInfo | null; // null: automatic rotation never looked at it
   prev: string | null;
   next: string | null;
@@ -508,6 +532,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ value }),
     }).then((r) => r.vision),
+  markQuality: (h: string, value: boolean | null) =>
+    get<{ quality: QualityInfo }>(`/api/assets/${h}/quality`, undefined, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ value }),
+    }).then((r) => r.quality),
   stopRestoration: (id: number) =>
     get<{ progress: RestoreProgress }>(`/api/restorations/${id}/stop`, undefined, { method: "POST" }),
   deleteRestoration: (id: number) => get<{ deleted: number }>(`/api/restorations/${id}`, undefined, { method: "DELETE" }),

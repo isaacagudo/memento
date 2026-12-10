@@ -10,10 +10,10 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 9                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
+SCHEMA_VERSION = 10                # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
                                    # 5: references used by a restoration run; 6: motion deblur of a run;
                                    # 7: photo analysis with CLIP; 8: automatic rotation from faces;
-                                   # 9: the tree of similar faces, People)
+                                   # 9: the tree of similar faces, People; 10: quality scores, ADR 0022)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -277,11 +277,25 @@ CREATE TABLE IF NOT EXISTS vis_scores (
 CREATE INDEX IF NOT EXISTS idx_vis_scores_label ON vis_scores(label, score);
 CREATE TABLE IF NOT EXISTS vis_marks (
     hash       TEXT NOT NULL,
-    label      TEXT NOT NULL,      -- a flag: blurry, bad_quality, dim_indoors
+    label      TEXT NOT NULL,      -- needs_improvement (ADR 0022); blurry, bad_quality, dim_indoors (ADR 0019)
     value      INTEGER NOT NULL,   -- 1: yes, 0: no (wins over the score)
     decided_at REAL,
     PRIMARY KEY (hash, label)
 );
+
+-- Photos that need an improvement (engines/quality.py, ADR 0022): a MUSIQ score of a 1024 px preview of the original
+-- and the plain measures that suggest the reason. Derived and kept; the user's answers are vis_marks rows labelled
+-- needs_improvement, the cut-off is meta quality_cutoff.
+CREATE TABLE IF NOT EXISTS vis_quality (
+    hash          TEXT PRIMARY KEY,
+    score         REAL,            -- MUSIQ (KonIQ-10k), about 0 (bad) to 100; NULL: could not be rated
+    megapixels    REAL,
+    jpeg_quality  INTEGER,         -- estimated from the quantization table; NULL if not a JPEG
+    brightness    REAL,            -- mean of the preview, 0-255
+    error         TEXT,
+    at            REAL
+);
+CREATE INDEX IF NOT EXISTS idx_vis_quality_score ON vis_quality(score);
 """
 
 

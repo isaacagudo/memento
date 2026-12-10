@@ -69,7 +69,7 @@ interface PanelProps {
   onSelect: (j: RestoreJob | null, models: RestoreModel[], jobs: RestoreJob[]) => void;
   onCount: (done: number) => void; // finished runs, for the mark on the timeline
   refFaces: number; // faces of this photo with references chosen (ADR 0016)
-  suggestDeblur?: boolean; // photo analysis finds it blurry: motion deblur ticked by default (ADR 0019)
+  suggestDeblur?: boolean; // the quality rating suggests blur: motion deblur ticked by default (ADR 0022)
 }
 
 export function RestorePanel({ hash, width, height, selected, onSelect, onCount, refFaces, suggestDeblur = false }: PanelProps) {
@@ -80,7 +80,7 @@ export function RestorePanel({ hash, width, height, selected, onSelect, onCount,
   const [scale, setScale] = useState(2);
   const [faces, setFaces] = useState(false);
   const [useRefs, setUseRefs] = useState(true);
-  // off by default: on sharp photos it can add halos (ADR 0018); on for photos CLIP finds blurry (ADR 0019)
+  // off by default: on sharp photos it can add halos (ADR 0018); on for photos whose low score points to blur (ADR 0022)
   const [deblurOn, setDeblurOn] = useState(suggestDeblur);
   const [deblur, setDeblur] = useState("nafnet-reds");
   const [passes, setPasses] = useState(1); // a second pass can sharpen more; judge it on the photo

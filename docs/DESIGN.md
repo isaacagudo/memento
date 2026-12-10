@@ -59,7 +59,7 @@ every decision is attached to the asset.
 | Duplicate group | Assets that are the same picture resized or recompressed, with the chosen best version ([ADR 0011](adr/0011-near-duplicates-from-dhash.md)); identical files are already one asset | memento `dup_groups`, `dup_members` (cache), `dup_decisions` (the user's choices) |
 | Place | A named location (bookmark), reusable for geotagging | memento `places` |
 | Export | A run that wrote the clean library, with what went where | memento `exports` |
-| Photo analysis | Per photo: a CLIP embedding, its scores against the labels, and the user's yes / no for each weak-photo flag ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)) | memento `vis_embeddings`, `vis_text`, `vis_scores` (derived), `vis_marks` (the user's answers) |
+| Photo analysis | Per photo: a MUSIQ quality score with the measures behind its reason, and the user's answer on whether it needs an improvement ([ADR 0022](adr/0022-photos-that-need-improvement-from-musiq.md)); a CLIP embedding and its scores against the labels ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)) | memento `vis_quality`, `vis_embeddings`, `vis_text`, `vis_scores` (derived), `vis_marks` (the user's answers), `meta.quality_cutoff` |
 | Catalog cache | Per asset: timeline date, camera, flags and source machines, rebuilt from the inventory | memento `cat_*` ([ADR 0009](adr/0009-catalog-cache-and-local-server.md)) |
 
 memento keeps its tables in `memento.db` and attaches archivero's database read-only (SQLite `ATTACH ... mode=ro`).
@@ -98,6 +98,7 @@ memento serve                         # start the local server and open the brow
 memento duplicates [--radius N]       # near-duplicate counts, numbers only, to tune the thresholds (M2)
 memento serve --worker http://<mac>:8766   # restoration on a model worker (M7)
 memento worker --models <folder> --listen <ip> --provider coreml   # on the faster machine (M7)
+memento quality --worker http://<mac>:8766 [--cutoff 50]   # MUSIQ rating of every photo, numbers only (M6)
 memento analyze --worker http://<mac>:8766   # CLIP scores of every photo, numbers only (M6)
 memento autorotate                    # turn sideways photos by their faces, undoable (numbers only)
 memento people --scan [--from 2004 --to 2006]   # every photo's faces, then the tree of similar faces (numbers only)
@@ -123,8 +124,10 @@ finished one), `/api/restorations/<id>/stop` (`POST`), and the `restored` queue.
 restoring with them adds `references` to a run and `/api/restorations/<id>/faces/<face>` (`GET`)
 ([ADR 0016](adr/0016-faces-restored-with-their-references.md)); motion deblur adds `deblur` to a run
 ([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)). Photo analysis adds `vision` to `/api/summary` and
-`/api/assets/<hash>`, `PUT /api/assets/<hash>/vision/<flag>` (`{"value": true | false | null}`) and the `blurry`,
-`bad_quality` and `dim_indoors` queues ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)). Automatic
+`/api/assets/<hash>` and `PUT /api/assets/<hash>/vision/<flag>` (`{"value": true | false | null}`)
+([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)); rating adds `quality` to both,
+`PUT /api/assets/<hash>/quality` (`{"value": true | false | null}`) and the `needs_improvement` queue
+([ADR 0022](adr/0022-photos-that-need-improvement-from-musiq.md)). Automatic
 rotation adds `autorotate` to `/api/summary` and `/api/assets/<hash>`, `PUT /api/assets/<hash>/autorotate`
 (`{"action": "undo" | "accept"}`), `/api/autorotate` (`GET` status and runs, `POST` start a run),
 `/api/autorotate/runs/<id>/undo` (`POST`), and the `turned_by_faces` and `check_rotation` queues
@@ -134,10 +137,11 @@ and `/api/faces/<id>/path` and `/thumb` (all `GET`) ([ADR 0017](adr/0017-people-
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
 near duplicates, previews, raw tags, restoration runs, faces, people, photo analysis and automatic rotation, `restore/` with the models,
-engine, face analysis and worker, `vision/` with CLIP, its labels and what travels to the worker,
+engine, face analysis and worker, `vision/` with CLIP, its labels, MUSIQ's input and what travels to the worker,
 `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
 `memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
-tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.py`, the restoration models), `docs/`.
+tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.py`, the restoration models;
+`export_quality_model.py`, MUSIQ), `docs/`.
 
 ## Features
 
@@ -161,7 +165,8 @@ tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.
 - Location services are off by default; when enabled, only a small copy without metadata is sent, with faces
   blurred locally first ([ADR 0006](adr/0006-location-plugins.md)).
 - Photo analysis runs on local model files; the optional model worker listens only on a private interface with a
-  token, and only thumbnails travel to it ([ADR 0012](adr/0012-local-photo-analysis-with-clip.md)).
+  token; thumbnails travel to it for CLIP ([ADR 0012](adr/0012-local-photo-analysis-with-clip.md)) and previews of
+  at most 1024 px for MUSIQ ([ADR 0022](adr/0022-photos-that-need-improvement-from-musiq.md)), and it keeps nothing.
 - Restoration sends one decoded photo at a time to that worker, which keeps nothing; results are new files in
   `<memento.db>.restored/` ([ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)).
 - The interface stays responsive with 100,000+ pictures: the timeline is virtualized and the API pages by date range.
@@ -188,8 +193,10 @@ before any fix is possible.
 7. **M6 — Photo analysis** (optional extra, independent of M2–M5): weak-photo queues, subject filters and similar
    pictures from CLIP embeddings, with an optional model worker on a faster machine
    ([features/vision.md](features/vision.md), [ADR 0012](adr/0012-local-photo-analysis-with-clip.md)). First part
-   done: `memento analyze`, the *Blurry*, *Bad quality* and *Dim indoors* queues with the user's marks, and motion
-   deblur ticked for blurry photos ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)). Also done:
+   done: `memento analyze` and the CLIP flags with the user's marks ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)),
+   replaced as queues by `memento quality`: MUSIQ on a 1024 px preview, one *Needs improvement* queue below the user's
+   cut-off, the likely reason from plain measures, and motion deblur ticked for blurred photos
+   ([ADR 0022](adr/0022-photos-that-need-improvement-from-musiq.md)). Also done:
    sideways photos turned automatically from their faces, each turn undoable, with the *Turned by faces* and *Check
    rotation* queues ([ADR 0021](adr/0021-automatic-rotation-from-faces.md)).
 8. **M7 — Photo restoration** (optional extra, independent of M2–M6): from the viewer, enlarge a photo with a choice

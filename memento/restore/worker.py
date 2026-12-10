@@ -97,6 +97,25 @@ def create_worker_app(runner, token):
             raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
         return pack_vectors(vecs, errors=errors)
 
+    @app.post("/quality")
+    async def quality(request: Request):
+        """MUSIQ scores of a zip of previews (weak photos, ADR 0022). Kept nowhere."""
+        from ..vision.wire import unpack_pictures
+
+        body = await request.body()
+        if not body or len(body) > MAX_BODY:
+            raise HTTPException(400 if not body else 413, "send the previews as one zip")
+        try:
+            blobs = unpack_pictures(body)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        try:
+            from starlette.concurrency import run_in_threadpool
+            scores, errors = await run_in_threadpool(runner.quality, blobs)
+        except Exception as err:  # noqa: BLE001  a missing model, reported to memento
+            raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
+        return {"scores": scores, "errors": errors}
+
     @app.post("/embed-text")
     async def embed_text(request: Request):
         """CLIP embeddings of the labels' prompts: {"prompts": [...]}."""
