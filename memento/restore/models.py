@@ -1,9 +1,10 @@
 """The restoration models memento knows: file name, SHA-256, licence and what each one does.
 
-Models are local ONNX files in one folder. memento never downloads them at run time; a file is used only if its
-SHA-256 matches the one recorded here (or, for files rebuilt by scripts/export_restore_models.py with different
-bytes, the one that script recorded in the folder), so a wrong or damaged file is refused instead of producing odd
-pictures.
+Models are local ONNX files in one folder. A file is used only if its SHA-256 matches the one recorded here (or,
+for files rebuilt by scripts/export_restore_models.py with different bytes, the one that script recorded in the
+folder), so a wrong or damaged file is refused instead of producing odd pictures. memento downloads them with
+'memento models get'; a worker started with downloads on (the default, ADR 0023) also fetches a missing or
+outdated file from its source the first time a run needs it, checked the same way.
 """
 
 import hashlib
@@ -124,29 +125,56 @@ class ModelError(Exception):
 class ModelDir:
     """A folder of model files, each checked by SHA-256 once per process."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, download=False):
         self.folder = os.path.abspath(os.path.expanduser(folder))
+        self.download = download          # fetch a missing or outdated file on first use (ADR 0023)
         self._checked = {}
         self._lock = threading.Lock()
+        self._fetching = threading.Lock()
 
-    def path(self, model_id):
-        """Path of a verified model file; raises ModelError otherwise."""
+    def path(self, model_id, on_bytes=None):
+        """Path of a verified model file; raises ModelError otherwise. With downloads on, a missing or outdated
+        file is fetched first; on_bytes(done, total) follows the download."""
         info = MODELS.get(model_id)
         if info is None:
             raise ModelError("unknown model %r" % model_id)
         p = os.path.join(self.folder, info.file)
+        if self.download and not self._ok(p, info):
+            with self._fetching:              # one download at a time; a second caller finds the file there
+                if not self._ok(p, info):
+                    self._fetch(model_id, on_bytes)
         if not os.path.isfile(p):
             raise ModelError("%s is missing: expected %s" % (info.label, p))
-        st = os.stat(p)
-        key = (p, st.st_size, st.st_mtime)
+        if not self._ok(p, info):
+            raise ModelError("%s does not match the expected SHA-256; get the file again" % p)
+        return p
+
+    def _ok(self, p, info):
+        try:
+            st = os.stat(p)
+        except OSError:
+            return False
+        key = (p, st.st_size, st.st_mtime, info.sha256)
         with self._lock:
             ok = self._checked.get(key)
             if ok is None:
                 got = sha256_file(p)
                 ok = self._checked[key] = got == info.sha256 or got == self._local_checksums().get(info.file)
-        if not ok:
-            raise ModelError("%s does not match the expected SHA-256; get the file again" % p)
-        return p
+        return ok
+
+    def _fetch(self, model_id, on_bytes):
+        import io
+        import logging
+        from . import download
+
+        log = logging.getLogger("memento.restore")
+        info = MODELS[model_id]
+        log.info("downloading %s (%s) from %s", info.label, download.mb(info.size), info.source())
+        try:
+            download.fetch(model_id, self.folder, out=io.StringIO(), on_bytes=on_bytes)
+        except Exception as err:  # noqa: BLE001  network or checksum: the run fails with the reason
+            raise ModelError("%s could not be downloaded: %s" % (info.label, err))
+        log.info("downloaded %s", info.file)
 
     def _local_checksums(self):
         """Hashes recorded by scripts/export_restore_models.py for files it rebuilt with other bytes."""
@@ -161,6 +189,14 @@ class ModelDir:
         """{model id: True if its file is present} without hashing (cheap, for status pages)."""
         return {m.id: os.path.isfile(os.path.join(self.folder, m.file)) for m in MODELS.values()}
 
+    def state(self):
+        """{model id: "ok" | "missing" | "outdated"}: present files hashed once (cached by size and time)."""
+        out = {}
+        for m in MODELS.values():
+            p = os.path.join(self.folder, m.file)
+            out[m.id] = "missing" if not os.path.isfile(p) else "ok" if self._ok(p, m) else "outdated"
+        return out
+
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -172,5 +208,6 @@ def sha256_file(path):
 
 def describe():
     """Public description of the models, for the API."""
-    return [{"id": m.id, "kind": m.kind, "label": m.label, "licence": m.licence, "scale": m.scale, "note": m.note}
+    return [{"id": m.id, "kind": m.kind, "label": m.label, "licence": m.licence, "scale": m.scale, "note": m.note,
+             "size": m.size}
             for m in MODELS.values() if m.kind in ("deblur", "sr", "face", "face-refs")]

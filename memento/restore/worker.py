@@ -4,37 +4,177 @@
 Typical use: memento runs in a Linux VM next to the backups, and the worker runs on the Mac that hosts it, where
 CoreML is much faster. The worker keeps nothing: it receives one decoded picture, returns the result and forgets
 both. Every request needs the token (``Authorization: Bearer …``).
+
+Started with ``--follow BRANCH`` it updates itself (ADR 0023): a supervisor process keeps it running, /update
+installs the branch's latest commit and the worker restarts with it once no run is in progress; /tuning changes
+settings that apply to the next run without a restart.
 """
 
 import json
+import logging
 import os
 import secrets
 import stat
+import threading
+import time
+from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 from .. import __version__
 from .engine import Cancelled, Options, OptionsError, References
 
 MAX_BODY = 64 * 1024 * 1024
+# Requests that go on while the worker drains for a restart: they hold no model run.
+ALWAYS = ("/health", "/progress", "/cancel", "/update", "/restart", "/tuning")
+log = logging.getLogger("memento.worker")
 
 
-def create_worker_app(runner, token):
-    """The worker's HTTP app around a runner (LocalRunner in production, a fake one in tests)."""
-    app = FastAPI(title="memento worker", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+class Control:
+    """The worker's life: updates (restore/update.py), live settings (restore/tuning.py) and restarts.
+
+    supervised: a supervisor process starts the worker again when it quits with update.RESTART; without one a
+    restart is refused. The worker app sets 'server' (uvicorn) so a restart can stop it."""
+
+    def __init__(self, updater=None, tuning=None, supervised=False):
+        self.updater, self.tuning, self.supervised = updater, tuning, supervised
+        self.server = None
+        self.draining = None        # why the worker is restarting; new runs get 503 meanwhile
+        self.exit_code = None
+        self.in_flight = 0
+        self._lock = threading.Lock()
+        if updater is not None:
+            updater.restart = self.restart
+
+    def enter(self):
+        with self._lock:
+            if self.draining:
+                return False
+            self.in_flight += 1
+            return True
+
+    def leave(self):
+        with self._lock:
+            self.in_flight -= 1
+
+    def restart(self, reason):
+        """Quit for the supervisor once nothing runs; new runs wait (503) meanwhile."""
+        if not self.supervised:
+            raise RuntimeError("this worker has no supervisor: start it with --follow BRANCH to restart it from memento")
+        with self._lock:
+            if self.draining:
+                return
+            self.draining = reason
+        log.info("restart: %s; waiting for the runs in progress", reason)
+
+        def wait():
+            while self.in_flight > 0 or not self._idle():
+                time.sleep(0.5)
+            from .update import RESTART
+            self.exit_code = RESTART
+            log.info("restart: %s", reason)
+            if self.server is not None:
+                self.server.should_exit = True
+        threading.Thread(target=wait, name="memento-restart", daemon=True).start()
+
+    _idle = staticmethod(lambda: True)
+
+
+def create_worker_app(runner, token, control=None):
+    """The worker's HTTP app around a runner (LocalRunner in production, a fake one in tests). control: updates,
+    live settings and restarts (ADR 0023); None: none of them."""
+    control = control or Control()
+    busy = getattr(runner, "busy", None)
+    if busy:
+        control._idle = lambda: not busy()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        if control.updater is not None:
+            control.updater.started()
+            control.updater.start()
+        yield
+        if control.updater is not None:
+            control.updater.stop()
+
+    app = FastAPI(title="memento worker", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
+                  lifespan=lifespan)
+    app.state.control = control
 
     @app.middleware("http")
     async def require_token(request: Request, call_next):
         given = request.headers.get("authorization", "")
         if not (given.startswith("Bearer ") and secrets.compare_digest(given[7:], token)):
             return JSONResponse({"detail": "missing or wrong worker token"}, status_code=401)
-        return await call_next(request)
+        if request.url.path in ALWAYS:
+            return await call_next(request)
+        if not control.enter():
+            return JSONResponse({"detail": "the worker is restarting (%s)" % control.draining, "restarting": True},
+                                status_code=503, headers={"Retry-After": "5"})
+        try:
+            return await call_next(request)
+        finally:
+            control.leave()
 
     @app.get("/health")
     def health():
         out = runner.describe()
         out["version"] = __version__
+        out["restarting"] = control.draining
+        out["supervised"] = control.supervised
+        if control.updater is not None:
+            u = control.updater
+            out["commit"], out["branch"], out["update"] = u.commit, u.branch, u.phase
+        return out
+
+    @app.get("/update")
+    def update_status():
+        """The branch followed, the commit running, the last check and the update in progress (ADR 0023)."""
+        if control.updater is None:
+            return {"available": False, "reason": "start the worker with --follow BRANCH for updates",
+                    "restarting": control.draining}
+        return dict(control.updater.status(), restarting=control.draining)
+
+    @app.post("/update")
+    def update_now(branch: str = Body(None, embed=True)):
+        """Look at the branch now (switching to 'branch' when given; only branch names of the configured
+        repository) and install its latest commit if it moved; the worker restarts with it when idle."""
+        from .update import UpdateError
+
+        if control.updater is None:
+            raise HTTPException(404, "start the worker with --follow BRANCH for updates")
+        try:
+            return dict(control.updater.check_now(branch), restarting=control.draining)
+        except UpdateError as err:
+            raise HTTPException(409, str(err))
+
+    @app.post("/restart")
+    def restart():
+        """Start the worker again once no run is in progress (new code installed by hand, memory freed)."""
+        try:
+            control.restart("asked from memento")
+        except RuntimeError as err:
+            raise HTTPException(409, str(err))
+        return {"restarting": control.draining}
+
+    @app.get("/tuning")
+    def tuning():
+        """Settings read at the start of every run: tile overlaps, the tile guard, the smallest face."""
+        if control.tuning is None:
+            raise HTTPException(404, "this worker has no live settings")
+        return control.tuning.describe()
+
+    @app.put("/tuning")
+    def tuning_change(values: dict = Body(..., embed=True)):
+        """Change settings (null: back to the default); they apply to the next run."""
+        if control.tuning is None:
+            raise HTTPException(404, "this worker has no live settings")
+        try:
+            out = control.tuning.change(values)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        log.info("settings changed: %s", ", ".join("%s=%s" % kv for kv in values.items()))
         return out
 
     @app.get("/progress")
@@ -137,11 +277,11 @@ def create_worker_app(runner, token):
 
     @app.post("/restore")
     async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0", references: str = "0",
-                      deblur: str = "", deblur_passes: int = 1):
+                      deblur: str = "", deblur_passes: int = 1, provider: str = ""):
         """The picture as the body (PNG), or with references a zip made by References.pack (ADR 0016); deblur: a
-        motion-deblur model run first (ADR 0018)."""
+        motion-deblur model run first (ADR 0018); provider: cpu or coreml for this run (ADR 0023)."""
         try:
-            opts = Options.from_params(model, scale, faces, references, deblur, deblur_passes)
+            opts = Options.from_params(model, scale, faces, references, deblur, deblur_passes, provider)
         except OptionsError as err:
             raise HTTPException(400, str(err))
         size = int(request.headers.get("content-length") or 0)

@@ -385,3 +385,14 @@ code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-si
   .strength.probable { background: #3b3216; color: #e8c766; }
   .strength.doubtful { background: #3d2320; color: #f0a196; }
 }
+
+/* The model worker's updates and live settings (ADR 0023) */
+.worker-panel { margin: 8px 0 12px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.worker-panel summary { cursor: pointer; font-weight: 600; }
+.worker-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+.worker-actions input { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; color: var(--ink); min-width: 14em; }
+.worker-log { white-space: pre-wrap; max-height: 12em; overflow: auto; font-size: 12px; background: var(--bg); padding: 6px; border-radius: 6px; }
+.worker-history { margin: 4px 0; padding-left: 18px; }
+.worker-settings table { border-collapse: collapse; margin: 4px 0 8px; }
+.worker-settings td { padding: 2px 8px 2px 0; vertical-align: middle; }
+.worker-settings input { width: 6em; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; color: var(--ink); }

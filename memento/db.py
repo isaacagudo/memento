@@ -10,10 +10,11 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 10                # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
+SCHEMA_VERSION = 11                # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
                                    # 5: references used by a restoration run; 6: motion deblur of a run;
                                    # 7: photo analysis with CLIP; 8: automatic rotation from faces;
-                                   # 9: the tree of similar faces, People; 10: quality scores, ADR 0022)
+                                   # 9: the tree of similar faces, People; 10: quality scores, ADR 0022;
+                                   # 11: the provider a restoration run asked for, ADR 0023)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -121,7 +122,8 @@ CREATE TABLE IF NOT EXISTS res_jobs (
     rotation INTEGER DEFAULT 0,    -- quarter turns clockwise applied to the original before the run (ADR 0014)
     refs     TEXT,                 -- JSON {face id: [reference face ids]}: faces restored with references (ADR 0016)
     deblur   TEXT,                 -- motion-deblur model run first, NULL: none (ADR 0018)
-    deblur_passes INTEGER DEFAULT 1 -- times the deblur model ran, each on the previous result
+    deblur_passes INTEGER DEFAULT 1, -- times the deblur model ran, each on the previous result
+    provider TEXT                  -- cpu | coreml | cuda asked for this run; NULL: the worker's default (ADR 0023)
 );
 CREATE INDEX IF NOT EXISTS idx_res_jobs_hash ON res_jobs(hash);
 
@@ -411,7 +413,7 @@ def _drop_stale_cache(con):
 # Columns added to tables that hold decisions or results (not a cache), for databases made by an older memento.
 ADDED_COLUMNS = (("res_jobs", "rotation", "INTEGER DEFAULT 0"), ("res_jobs", "refs", "TEXT"),
                  ("res_jobs", "deblur", "TEXT"), ("res_jobs", "deblur_passes", "INTEGER DEFAULT 1"),
-                 ("vis_quality", "burnt", "REAL"))
+                 ("vis_quality", "burnt", "REAL"), ("res_jobs", "provider", "TEXT"))
 
 
 def _add_columns(con):

@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { api, QueuedJob, RestoreModel, RestoreOverview, thumbUrl } from "./api";
 import { dateLabel, timestamp } from "./format";
 import { jobLabel, progressLabel, restoreStatus } from "./Restore";
+import { WorkerPanel } from "./WorkerPanel";
 
 interface Props {
   overview: RestoreOverview | null;
@@ -79,6 +80,7 @@ export function RestoreQueue({ overview, onOpen, onChanged }: Props) {
           </p>
         </div>
       </header>
+      <WorkerPanel />
       {error && <p className="flag">{error}</p>}
       {!overview ? (
         <p className="muted">Loading…</p>

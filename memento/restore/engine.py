@@ -2,7 +2,8 @@
 Runtime.
 
 Needs the optional extra ``memento-photos[restore]`` (onnxruntime, numpy, opencv-python-headless). The execution
-provider (CPU, CoreML, CUDA) is configuration; CoreML falls back to the CPU when it refuses a model.
+provider (CPU, CoreML, CUDA) is the worker's default, and each run can ask for another one (ADR 0023); CoreML falls
+back to the CPU when it refuses a model.
 """
 
 from __future__ import annotations
@@ -124,8 +125,11 @@ class Options:
     references: bool = False              # faces sent with references: DMDNet with them (ADR 0016)
     deblur: str | None = None             # motion-deblur model run first, at the original size (ADR 0018)
     deblur_passes: int = 1                # times the deblur model runs, each on the previous result
+    provider: str | None = None           # "cpu", "coreml", "cuda", or None: the worker's default (ADR 0023)
 
     def validate(self):
+        if self.provider is not None and self.provider not in PROVIDERS:
+            raise OptionsError("provider must be one of %s" % ", ".join(PROVIDERS))
         if self.references and not self.faces:
             raise OptionsError("references are used when restoring faces")
         if self.scale not in SCALES:
@@ -154,16 +158,18 @@ class Options:
     def to_params(self):
         return {"model": self.model or "", "scale": str(self.scale), "faces": "1" if self.faces else "0",
                 "references": "1" if self.references else "0", "deblur": self.deblur or "",
-                "deblur_passes": str(self.deblur_passes)}
+                "deblur_passes": str(self.deblur_passes), "provider": self.provider or ""}
 
     @classmethod
-    def from_params(cls, model=None, scale=2, faces=False, references=False, deblur=None, deblur_passes=1):
+    def from_params(cls, model=None, scale=2, faces=False, references=False, deblur=None, deblur_passes=1,
+                    provider=None):
         yes = (True, 1, "1", "true", "yes")
         try:
             scale, deblur_passes = int(scale), int(deblur_passes or 1)
         except (TypeError, ValueError):
             raise OptionsError("scale and passes must be numbers")
-        return cls(model or None, scale, faces in yes, references in yes, deblur or None, deblur_passes).validate()
+        return cls(model or None, scale, faces in yes, references in yes, deblur or None, deblur_passes,
+                   provider or None).validate()
 
 
 @dataclass
@@ -228,14 +234,25 @@ class Backend:
         self.provider, self.threads = provider, threads
         self.cache_dir = cache_dir or os.path.expanduser("~/.cache/memento/coreml")
 
-    def session(self, path, accelerate=True):
-        """accelerate=False: the CPU even when the backend has another provider (for models CoreML splits up)."""
+    def providers(self):
+        """The providers this machine's ONNX Runtime offers, of those memento knows (the CPU always)."""
+        try:
+            import onnxruntime as ort
+            have = set(ort.get_available_providers())
+        except ImportError:
+            return ["cpu"]
+        return [p for p, conf in PROVIDERS.items()
+                if p == "cpu" or (conf[0][0] if isinstance(conf[0], tuple) else conf[0]) in have]
+
+    def session(self, path, accelerate=True, provider=None):
+        """accelerate=False: the CPU even when the backend has another provider (for models CoreML splits up).
+        provider: this session's provider instead of the backend's default (a run that asks for one, ADR 0023)."""
         import onnxruntime as ort
 
         opts = ort.SessionOptions()
         if self.threads:
             opts.intra_op_num_threads = self.threads
-        provider = self.provider if accelerate else "cpu"
+        provider = (provider or self.provider) if accelerate else "cpu"
         providers = PROVIDERS[provider]
         if provider == "coreml":
             os.makedirs(self.cache_dir, exist_ok=True)
@@ -259,7 +276,7 @@ class Backend:
 class Upscaler:
     """A fixed-size super-resolution model run tile by tile; also a same-size model (motion deblur, scale 1)."""
 
-    def __init__(self, session, overlap=32, stage="enlarging"):
+    def __init__(self, session, overlap=32, stage="enlarging", guard_with="default"):
         from .tiling import upscale_tiled
 
         self._tiled = upscale_tiled
@@ -269,6 +286,7 @@ class Upscaler:
         self.scale = int(out.shape[2]) // self.tile
         self.overlap = min(overlap, self.tile // 4)
         self.stage = stage
+        self.guard_with = guard_with      # the tile guard's limits; None: off; "default": tiling.GUARD
 
     def __call__(self, rgb, progress=None):
         import numpy as np
@@ -287,7 +305,8 @@ class Upscaler:
                 raise
         on_tile = (lambda done, total: progress.set(self.stage, done, total)) if progress else None
         report = {}
-        out = self._tiled(rgb, infer, self.scale, self.tile, self.overlap, on_tile=on_tile, report=report)
+        kw = {} if self.guard_with == "default" else {"guard_with": self.guard_with}
+        out = self._tiled(rgb, infer, self.scale, self.tile, self.overlap, on_tile=on_tile, report=report, **kw)
         if report.get("guarded"):
             log.warning("%s: the model went out of range on %d pixels; the picture was kept there, faded in",
                         self.stage, report["guarded"])
@@ -429,10 +448,15 @@ class FaceRestorer:
 
 
 class Restorer:
-    """Runs Options on a decoded picture. Sessions are created on first use and kept."""
+    """Runs Options on a decoded picture. Sessions are created on first use and kept, one per model and provider;
+    a model file replaced on disk gets a new session. 'tuning' (restore/tuning.py) is read at the start of every
+    run (ADR 0023)."""
 
-    def __init__(self, models: ModelDir, backend: Backend):
+    def __init__(self, models: ModelDir, backend: Backend, tuning=None):
+        from .tuning import Tuning
+
         self.models, self.backend = models, backend
+        self.tuning = tuning or Tuning()
         self._sessions = {}
         self._lock = threading.Lock()
         self._analyzer = None
@@ -473,15 +497,34 @@ class Restorer:
                 self._musiq = Musiq(self.models, self.backend)
             return self._musiq
 
-    def _session(self, model_id):
+    def _session(self, model_id, provider=None, progress=None):
+        """The session of a model on 'provider' (None: the worker's default), downloading the file first when it
+        is missing and downloads are on."""
+        info = MODELS[model_id]
+        on_bytes = None
+        if progress:
+            def on_bytes(done, total):
+                progress.set("downloading %s (%d MB)" % (info.label, (total or info.size) >> 20), done >> 20,
+                             (total or info.size) >> 20)
+        path = self.models.path(model_id, on_bytes)
+        st = os.stat(path)
+        prov = (provider or self.backend.provider) if info.accelerate else "cpu"
+        key = (model_id, prov)
         with self._lock:
-            s = self._sessions.get(model_id)
-            if s is None:
-                s = self._sessions[model_id] = self.backend.session(self.models.path(model_id),
-                                                                    MODELS[model_id].accelerate)
-            return s
+            s = self._sessions.get(key)
+            if s is not None and s[0] == (st.st_size, st.st_mtime):
+                return s[1]
+            if s is not None:
+                log.info("%s changed on disk: loading it again", os.path.basename(path))
+            sess = self.backend.session(path, info.accelerate, prov)
+            self._sessions[key] = ((st.st_size, st.st_mtime), sess)
+            return sess
 
-    def reference_targets(self, refs: References, scale, progress):
+    def used(self, provider=None):
+        """The provider a run on 'provider' uses for its accelerated models."""
+        return provider or self.backend.provider
+
+    def reference_targets(self, refs: References, scale, progress, provider=None):
         """The faces to restore with references, their points in the enlarged picture and the dictionary entries
         of their references (each reference read once)."""
         import cv2
@@ -490,7 +533,7 @@ class Restorer:
         if not refs or not refs.faces:
             raise OptionsError("no face was sent with references")
         progress.set("loading reference model")
-        model = ReferenceModel(self._session(REF_DICT), self._session(REF_MODEL))
+        model = ReferenceModel(self._session(REF_DICT, provider, progress), self._session(REF_MODEL, provider, progress))
         keys = list(dict.fromkeys(k for f in refs.faces for k in f["refs"]))
         entries = {}
         for i, k in enumerate(keys):
@@ -508,13 +551,14 @@ class Restorer:
                 targets.append({"points": np.asarray(f["points"], np.float32).reshape(5, 2) * scale, "entries": got})
         return targets, model
 
-    def deblur(self, rgb, model_id, progress, passes=1):
+    def deblur(self, rgb, model_id, progress, passes=1, provider=None, overlap=DEBLUR_OVERLAP, guard_with="default"):
         """Motion deblur at the original size, 'passes' times, each pass on the previous result. Every pass is kept
         for the next runs on the same picture: changing only the enlarging or the faces, or asking one more pass,
         does not redo the passes already made."""
         import hashlib
 
-        digest = hashlib.sha256(rgb.tobytes() + repr(rgb.shape).encode()).hexdigest()
+        digest = hashlib.sha256(rgb.tobytes() + repr(rgb.shape).encode()
+                                + repr((self.used(provider), overlap, guard_with)).encode()).hexdigest()
         done, out = 0, rgb
         with self._lock:
             for n in range(passes, 0, -1):
@@ -527,11 +571,11 @@ class Restorer:
         if done == passes:
             return out
         progress.set("loading deblur model")
-        sess = self._session(model_id)
+        sess = self._session(model_id, provider, progress)
         progress.check()
         for n in range(done + 1, passes + 1):
             stage = "removing motion blur" + (" (pass %d of %d)" % (n, passes) if passes > 1 else "")
-            nxt = Upscaler(sess, DEBLUR_OVERLAP, stage)(out, progress)
+            nxt = Upscaler(sess, overlap, stage, guard_with)(out, progress)
             if nxt.shape != out.shape:
                 raise ModelError("%s changed the picture size" % MODELS[model_id].label)
             out = nxt
@@ -552,28 +596,33 @@ class Restorer:
         im = im.convert("RGB")
         w, h = im.size
         check_size(w, h, opts)
+        tune = self.tuning.values()                 # read for every run: a change applies to the next one
+        guard_with = self.tuning.guard()
+        prov = opts.provider
         rgb = np.asarray(im)
         if opts.deblur:
-            rgb = self.deblur(rgb, opts.deblur, progress, opts.deblur_passes)
+            rgb = self.deblur(rgb, opts.deblur, progress, opts.deblur_passes, prov, tune["deblur_overlap"],
+                              guard_with)
         source = rgb             # what the reference model sees: the picture before enlarging (deblurred or not)
         if opts.model:
             progress.set("loading model")
-            sess = self._session(opts.model)
+            sess = self._session(opts.model, prov, progress)
             progress.check()
-            rgb = Upscaler(sess)(rgb, progress)
+            rgb = Upscaler(sess, tune["sr_overlap"], guard_with=guard_with)(rgb, progress)
             if rgb.shape[1] != w * opts.scale:
                 rgb = np.asarray(Image.fromarray(rgb).resize((w * opts.scale, h * opts.scale), Image.LANCZOS))
         n = n_refs = 0
         if opts.faces:
-            targets, ref_model = (self.reference_targets(references, opts.scale, progress) if opts.references
+            targets, ref_model = (self.reference_targets(references, opts.scale, progress, prov) if opts.references
                                   else ((), None))
             progress.set("loading face model")
-            fr = FaceRestorer(self._session(FACE_MODEL), self.models.path(DETECTOR))
+            fr = FaceRestorer(self._session(FACE_MODEL, prov, progress), self.models.path(DETECTOR),
+                              min_face=tune["min_face"])
             progress.set("finding faces")
             rgb, n, n_refs = fr(rgb, enlarged=opts.scale, progress=progress, targets=targets,
                                 reference_model=ref_model, source=source)
         progress.set("saving")
-        return Image.fromarray(rgb), {"faces": n, "faces_with_references": n_refs}
+        return Image.fromarray(rgb), {"faces": n, "faces_with_references": n_refs, "provider": self.used(prov)}
 
 
 def encode_png(im):
@@ -611,8 +660,13 @@ class LocalRunner:
         self.current = None
 
     def describe(self):
-        return {"where": self.where, "provider": self.restorer.backend.provider,
-                "models": self.restorer.models.available()}
+        r = self.restorer
+        return {"where": self.where, "provider": r.backend.provider, "providers": r.backend.providers(),
+                "models": r.models.available(), "downloads": bool(getattr(r.models, "download", False))}
+
+    def busy(self):
+        """True while a restoration runs (the worker restarts for an update only when idle)."""
+        return self.current is not None or self._busy.locked()
 
     def progress(self):
         p = self.current
@@ -706,17 +760,33 @@ class WorkerError(Exception):
 class WorkerClient:
     """Sends a picture to ``memento worker`` over HTTP (urllib, no extra dependency)."""
 
+    PROBES = ("/health", "/progress", "/cancel", "/update", "/restart", "/tuning")
+    RESTART_WAIT = 120     # seconds a run waits for a worker that is restarting (an update, ADR 0023)
+
     def __init__(self, url, token, timeout=900):
         self.url, self.token, self.timeout = url.rstrip("/"), token, timeout
         self.where = "worker at %s" % self.url
 
-    def _request(self, path, data=None, params=None, timeout=None, content_type=None):
+    def _request(self, path, data=None, params=None, timeout=None, content_type=None, method=None):
+        """One request; while the worker restarts (503, or the port closed for a moment) a run waits for it."""
+        deadline = time.time() + (0 if path in self.PROBES else self.RESTART_WAIT)
+        while True:
+            try:
+                return self._request_once(path, data, params, timeout, content_type, method)
+            except _Restarting as err:
+                if time.time() >= deadline:
+                    raise WorkerError(str(err))
+                log.info("the worker is restarting; %s waits", path)
+                time.sleep(2)
+
+    def _request_once(self, path, data=None, params=None, timeout=None, content_type=None, method=None):
         import urllib.error
         import urllib.parse
         import urllib.request
 
         q = "?" + urllib.parse.urlencode(params) if params else ""
-        req = urllib.request.Request(self.url + path + q, data=data, method="POST" if data is not None else "GET")
+        req = urllib.request.Request(self.url + path + q, data=data,
+                                     method=method or ("POST" if data is not None else "GET"))
         req.add_header("Authorization", "Bearer " + self.token)
         if data:
             req.add_header("Content-Type", content_type or ("application/octet-stream" if path == "/faces"
@@ -726,26 +796,38 @@ class WorkerClient:
                 return r.read(), r.headers
         except urllib.error.HTTPError as err:
             try:
-                detail = json.loads(err.read()).get("detail", err.reason)
+                body = json.loads(err.read())
+                detail = body.get("detail", err.reason)
             except Exception:  # noqa: BLE001
-                detail = err.reason
+                body, detail = {}, err.reason
+            if err.code == 503 and body.get("restarting"):
+                raise _Restarting(detail)
             if err.code == 409 and path == "/restore":
                 raise Cancelled(detail)
             if err.code == 404 and path.startswith("/embed"):
                 raise WorkerError("the worker does not know photo analysis yet: update memento on the worker")
             if err.code == 404 and path == "/orient":
                 raise WorkerError("the worker does not know automatic rotation yet: update memento on the worker")
+            if err.code == 404 and path in ("/update", "/tuning", "/restart") and "detail" not in body:
+                raise WorkerError("the worker does not know updates yet: update memento on the worker by hand once")
             raise WorkerError("worker: %s" % detail)
         except (urllib.error.URLError, OSError) as err:
-            raise WorkerError("cannot reach the worker at %s (%s)" % (self.url, getattr(err, "reason", err)))
+            reason = getattr(err, "reason", err)
+            if isinstance(reason, ConnectionRefusedError):     # also a worker between two processes
+                raise _Restarting("cannot reach the worker at %s (%s)" % (self.url, reason))
+            raise WorkerError("cannot reach the worker at %s (%s)" % (self.url, reason))
 
     def ready(self):
-        """None when the worker answers, else why not (memento then keeps its runs queued)."""
+        """None when the worker answers and takes runs, else why not (memento then keeps its runs queued)."""
         try:
-            self._request("/health", timeout=5)
-            return None
+            body, _ = self._request("/health", timeout=5)
         except WorkerError as err:
             return str(err)
+        try:
+            restarting = json.loads(body).get("restarting")
+        except (ValueError, AttributeError):
+            restarting = None
+        return "the worker is restarting (%s)" % restarting if restarting else None
 
     def describe(self):
         try:
@@ -766,6 +848,28 @@ class WorkerClient:
     def cancel(self):
         body, _ = self._request("/cancel", data=b"", timeout=10)
         return bool(json.loads(body).get("stopping"))
+
+    # ---- the worker's updates and live settings (ADR 0023) ----
+
+    def _json(self, path, payload=None, method=None, timeout=10):
+        data = json.dumps(payload).encode() if payload is not None else (b"" if method == "POST" else None)
+        body, _ = self._request(path, data=data, timeout=timeout, content_type="application/json", method=method)
+        return json.loads(body)
+
+    def update_status(self):
+        return self._json("/update")
+
+    def update(self, branch=None):
+        return self._json("/update", {"branch": branch} if branch else {}, method="POST")
+
+    def restart(self):
+        return self._json("/restart", method="POST")
+
+    def tuning(self):
+        return self._json("/tuning")
+
+    def set_tuning(self, values):
+        return self._json("/tuning", {"values": values}, method="PUT")
 
     def faces(self, data):
         body, _ = self._request("/faces", data=data, timeout=120)
@@ -811,4 +915,10 @@ class WorkerClient:
         if opts.deblur and (echo.get("deblur"), echo.get("deblur_passes", 1)) != (opts.deblur, opts.deblur_passes):
             # a worker older than ADR 0018 ignores the parameter: its result would be without the deblur
             raise WorkerError("the worker does not know motion deblur yet: update memento on the worker")
+        if opts.provider and echo.get("provider") != opts.provider:
+            raise WorkerError("the worker cannot choose CPU or CoreML per run yet: update memento on the worker")
         return body, info
+
+
+class _Restarting(Exception):
+    """The worker is between two processes (an update or a restart): try again shortly."""

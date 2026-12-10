@@ -98,6 +98,7 @@ memento serve                         # start the local server and open the brow
 memento duplicates [--radius N]       # near-duplicate counts, numbers only, to tune the thresholds (M2)
 memento serve --worker http://<mac>:8766   # restoration on a model worker (M7)
 memento worker --models <folder> --listen <ip> --provider coreml   # on the faster machine (M7)
+memento worker --listen <ip> --provider coreml --follow main   # ... updating itself from the repository (ADR 0023)
 memento quality --worker http://<mac>:8766 [--cutoff 50]   # MUSIQ rating of every photo, numbers only (M6)
 memento analyze --worker http://<mac>:8766   # CLIP scores of every photo, numbers only (M6)
 memento autorotate                    # turn sideways photos by their faces, undoable (numbers only)
@@ -134,10 +135,12 @@ rotation adds `autorotate` to `/api/summary` and `/api/assets/<hash>`, `PUT /api
 ([ADR 0021](adr/0021-automatic-rotation-from-faces.md)). People adds `/api/people` (`GET`), `/api/people/scan`
 (`POST`, and `/stop`), `/api/people/tree` (`POST`), `/api/people/groups` and `/groups/<id>`, `/api/people/ungrouped`, `/api/people/left-out`,
 and `/api/faces/<id>/path` and `/thumb` (all `GET`) ([ADR 0017](adr/0017-people-tree-of-similar-faces.md)).
+The model worker adds `/api/worker` (`GET`), `/api/worker/update` and `/restart` (`POST`) and `/api/worker/tuning`
+(`PUT`), and `provider` to a run ([ADR 0023](adr/0023-worker-updates-itself.md)).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
 near duplicates, previews, raw tags, restoration runs, faces, people, photo analysis and automatic rotation, `restore/` with the models,
-engine, face analysis and worker, `vision/` with CLIP, its labels, MUSIQ's input and what travels to the worker,
+engine, face analysis, worker, its updates and live settings, `vision/` with CLIP, its labels, MUSIQ's input and what travels to the worker,
 `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
 `memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
 tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.py`, the restoration models;
@@ -169,6 +172,9 @@ tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.
   at most 1024 px for MUSIQ ([ADR 0022](adr/0022-photos-that-need-improvement-from-musiq.md)), and it keeps nothing.
 - Restoration sends one decoded photo at a time to that worker, which keeps nothing; results are new files in
   `<memento.db>.restored/` ([ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)).
+- With `--follow BRANCH` the worker updates itself: it installs only the head of a branch of memento's repository,
+  restarts when idle and puts the previous commit back if the new one does not start; missing models are fetched
+  from their recorded source and checked by SHA-256 ([ADR 0023](adr/0023-worker-updates-itself.md)).
 - The interface stays responsive with 100,000+ pictures: the timeline is virtualized and the API pages by date range.
 - Thumbnails come from archivero's cache; 1,600 px previews are rendered on first view and cached.
 - Videos are streamed with HTTP range requests; ExifTool runs as one persistent process (`-stay_open`).

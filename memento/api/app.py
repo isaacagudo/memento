@@ -25,7 +25,8 @@ from ..engines import autorotate, catalog, duplicates, people, preview, quality,
 from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
-from ..restore.engine import MAX_DEBLUR_MEGAPIXELS, MAX_DEBLUR_PASSES, MAX_SR_MEGAPIXELS, Options, OptionsError
+from ..restore.engine import (MAX_DEBLUR_MEGAPIXELS, MAX_DEBLUR_PASSES, MAX_SR_MEGAPIXELS, Options, OptionsError,
+                              WorkerError)
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 HASH_RE = re.compile(r"^[0-9a-f]{16,128}$")
@@ -385,11 +386,15 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         """Whether restoration is available, where it runs, and the models it offers."""
         out = restorations.status()
         present = out.get("models") if isinstance(out.get("models"), dict) else {}
+        on_disk = dict(present)
+        if out.get("downloads"):        # the worker fetches a missing model the first time a run needs it (ADR 0023)
+            present = {m: True for m in restore_models.MODELS}
         if not present.get(restore_models.DETECTOR):
             present = dict(present, **{restore_models.FACE_MODEL: False})   # faces need the detector too
         if not (present.get(restore_models.REF_DICT) and present.get(restore_models.FACE_MODEL)):
             present = dict(present, **{restore_models.REF_MODEL: False})     # and references their reader too
-        out["models"] = [dict(m, available=bool(present.get(m["id"]))) for m in restore_models.describe()]
+        out["models"] = [dict(m, available=bool(present.get(m["id"])), present=bool(on_disk.get(m["id"])))
+                         for m in restore_models.describe()]
         out["max_megapixels"] = MAX_SR_MEGAPIXELS
         out["max_deblur_megapixels"] = MAX_DEBLUR_MEGAPIXELS
         out["max_deblur_passes"] = MAX_DEBLUR_PASSES
@@ -405,18 +410,57 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
     @app.post("/api/assets/{h}/restorations", status_code=201)
     def restoration_new(h: str, model: Optional[str] = Body(None), scale: int = Body(2), faces: bool = Body(False),
                         references: bool = Body(False), deblur: Optional[str] = Body(None),
-                        deblur_passes: int = Body(1)):
+                        deblur_passes: int = Body(1), provider: Optional[str] = Body(None)):
         """Queue a restoration run: motion deblur first (ADR 0018), a super-resolution model, the final scale
         (1, 2, 4) and/or face restoration; references: faces with references chosen are restored with them
-        (ADR 0016)."""
+        (ADR 0016); provider: cpu or coreml for this run, null for the worker's default (ADR 0023)."""
         check_hash(h)
         try:
             return restorations.submit(store.con(), h, Options(model or None, scale, faces, references,
-                                                               deblur or None, deblur_passes))
+                                                               deblur or None, deblur_passes, provider or None))
         except OptionsError as err:
             raise HTTPException(400, str(err))
         except LookupError as err:
             raise HTTPException(404, str(err))
+
+    # ------------------------------------------------------------ the model worker's updates (ADR 0023)
+
+    def worker_call(name, *args):
+        fn = getattr(restorations.runner, name, None)
+        if fn is None:
+            raise HTTPException(404, "restoration does not run on a model worker")
+        try:
+            return fn(*args)
+        except WorkerError as err:
+            raise HTTPException(502, str(err))
+
+    @app.get("/api/worker")
+    def worker_status():
+        """The model worker: version and commit, the branch it follows and its updates, its live settings."""
+        if not hasattr(restorations.runner, "update_status"):
+            return {"available": False, "reason": "restoration does not run on a model worker"}
+        out = {"available": True, "health": restorations.status()}
+        for key, name in (("update", "update_status"), ("tuning", "tuning")):
+            try:
+                out[key] = getattr(restorations.runner, name)()
+            except WorkerError as err:
+                out[key] = {"available": False, "reason": str(err)}
+        return out
+
+    @app.post("/api/worker/update")
+    def worker_update(branch: Optional[str] = Body(None, embed=True)):
+        """Check the followed branch now (or follow 'branch' from now on) and update the worker if it moved."""
+        return worker_call("update", branch)
+
+    @app.post("/api/worker/restart")
+    def worker_restart():
+        """Start the worker again once no run is in progress."""
+        return worker_call("restart")
+
+    @app.put("/api/worker/tuning")
+    def worker_tuning(values: dict = Body(..., embed=True)):
+        """Change the worker's live settings (null: back to the default); they apply to the next run."""
+        return worker_call("set_tuning", values)
 
     @app.get("/api/restorations")
     def restoration_overview(recent: int = 20):

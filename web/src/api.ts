@@ -259,7 +259,9 @@ export interface RestoreModel {
   licence: string;
   scale: number;
   note: string;
-  available: boolean;
+  available: boolean; // on the worker, or downloaded by it the first time a run needs it (ADR 0023)
+  present?: boolean; // the file is already there
+  size?: number; // bytes, for the first download
 }
 
 export interface RestoreStatus {
@@ -267,7 +269,10 @@ export interface RestoreStatus {
   available: boolean;
   reason?: string;
   where?: string;
-  provider?: string;
+  provider?: string; // the worker's default
+  providers?: string[]; // those a run can ask for (ADR 0023)
+  downloads?: boolean; // the worker fetches a missing model on first use
+  restarting?: string | null; // why the worker is restarting (an update)
   models: RestoreModel[];
   max_megapixels: number;
   max_deblur_megapixels?: number; // motion deblur works on the original size (ADR 0018)
@@ -294,6 +299,7 @@ export interface RestoreJob {
   references: boolean;
   deblur: string | null; // motion-deblur model run first (ADR 0018)
   deblur_passes: number | null; // times it ran, each on the previous result
+  provider: string | null; // cpu or coreml asked for this run; null: the worker's default (ADR 0023)
   progress?: RestoreProgress | null; // while running
   note?: string; // queued: why it has not started
 }
@@ -302,6 +308,44 @@ export interface RestoreJob {
 export interface QueuedJob extends RestoreJob {
   name: string | null;
   date: string | null;
+}
+
+// The model worker's updates and live settings (ADR 0023).
+export interface WorkerUpdate {
+  available: boolean;
+  reason?: string | null;
+  branch?: string;
+  commit?: string | null;
+  source?: string;
+  every_minutes?: number;
+  phase?: string; // idle | checking | up to date | installing | checking the new code | waiting for the run in progress | failed
+  target?: string | null;
+  error?: string | null;
+  log?: string | null;
+  last_check?: number | null;
+  latest?: string | null;
+  history?: { from: string | null; to: string; branch: string; at: number }[];
+  rolled_back?: { from: string | null; to: string | null; at: number } | null;
+  restarting?: string | null;
+}
+
+export interface WorkerSetting {
+  name: string;
+  value: number;
+  default: number;
+  low: number;
+  high: number;
+  integer: boolean;
+  changed: boolean;
+  help: string;
+}
+
+export interface WorkerInfo {
+  available: boolean;
+  reason?: string;
+  health?: RestoreStatus & { version?: string; commit?: string; branch?: string; supervised?: boolean; error?: string };
+  update?: WorkerUpdate;
+  tuning?: { settings?: WorkerSetting[]; available?: boolean; reason?: string };
 }
 
 export interface RestoreOverview {
@@ -474,11 +518,26 @@ export const api = {
     references = false,
     deblur: string | null = null,
     deblur_passes = 1,
+    provider: string | null = null,
   ) =>
     get<RestoreJob>(`/api/assets/${h}/restorations`, undefined, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, scale, faces, references, deblur, deblur_passes }),
+      body: JSON.stringify({ model, scale, faces, references, deblur, deblur_passes, provider }),
+    }),
+  worker: () => get<WorkerInfo>("/api/worker"),
+  workerUpdate: (branch: string | null) =>
+    get<WorkerUpdate>("/api/worker/update", undefined, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ branch }),
+    }),
+  workerRestart: () => get<{ restarting: string | null }>("/api/worker/restart", undefined, { method: "POST" }),
+  workerTuning: (values: Record<string, number | null>) =>
+    get<{ settings: WorkerSetting[] }>("/api/worker/tuning", undefined, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ values }),
     }),
   faces: (h: string) => get<PhotoFaces>(`/api/assets/${h}/faces`),
   scanFaces: (h: string, force = false) =>

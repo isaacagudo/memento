@@ -32,18 +32,23 @@ def _dilate(mask: np.ndarray, r: int) -> np.ndarray:
     return (c[:, 2 * r + 1:] - c[:, :-2 * r - 1]) > 0
 
 
-def guard(res: np.ndarray, patch: np.ndarray, scale: int) -> tuple[np.ndarray, int]:
+GUARD = {"low": GUARD_LOW, "high": GUARD_HIGH, "margin": GUARD_MARGIN, "fade": GUARD_FADE}
+
+
+def guard(res: np.ndarray, patch: np.ndarray, scale: int, low: float = GUARD_LOW, high: float = GUARD_HIGH,
+          margin: int = GUARD_MARGIN, fade: int = GUARD_FADE) -> tuple[np.ndarray, int]:
     """(res with blown-up areas replaced by the input picture, number of bad pixels). res: HxWx3 output of one
-    tile; patch: its HxWx3 input in [0, 1] (scale times smaller)."""
-    bad = ((res < GUARD_LOW) | (res > GUARD_HIGH) | ~np.isfinite(res)).any(axis=2)
+    tile; patch: its HxWx3 input in [0, 1] (scale times smaller). The limits can change while the worker runs
+    (restore/tuning.py, ADR 0023)."""
+    bad = ((res < low) | (res > high) | ~np.isfinite(res)).any(axis=2)
     n = int(bad.sum())
     if not n:
         return res, 0
-    core = _dilate(bad, GUARD_MARGIN)
+    core = _dilate(bad, int(margin))
     weight = core.astype(np.float32)
-    for k in range(1, GUARD_FADE + 1):   # linear fade outside the core
+    for k in range(1, int(fade) + 1):   # linear fade outside the core
         ring = _dilate(core, k) & (weight == 0)
-        weight[ring] = 1 - k / (GUARD_FADE + 1)
+        weight[ring] = 1 - k / (fade + 1)
     base = np.repeat(np.repeat(patch, scale, axis=0), scale, axis=1) if scale > 1 else patch
     res = np.where(np.isfinite(res), res, 0)
     return res * (1 - weight[..., None]) + base * weight[..., None], n
@@ -74,12 +79,14 @@ def _ramp(n_out: int, fade: int, fade_start: bool, fade_end: bool, margin: int =
 
 
 def upscale_tiled(img: np.ndarray, infer: Infer, scale: int = 4, tile: int = 128, overlap: int = 16,
-                  on_tile: Optional[OnTile] = None, report: Optional[dict] = None) -> np.ndarray:
+                  on_tile: Optional[OnTile] = None, report: Optional[dict] = None,
+                  guard_with: Optional[dict] = GUARD) -> np.ndarray:
     """Upscale an HxWx3 uint8 RGB image. `tile` and `overlap` are in input pixels. `on_tile` reports progress
     and may raise to stop between tiles.
 
     tile=128 keeps Real-ESRGAN x4plus under ~0.7 GB on CPU (measured); tile=256 needs ~1.9 GB.
     `report`, if given, gets "guarded": the number of output pixels where the model blew up (see guard()).
+    `guard_with`: guard()'s limits (low, high, margin, fade); None turns the guard off.
     """
     if img.ndim != 3 or img.shape[2] != 3:
         raise ValueError("expected an HxWx3 RGB image")
@@ -102,8 +109,9 @@ def upscale_tiled(img: np.ndarray, infer: Infer, scale: int = 4, tile: int = 128
             res = infer(np.ascontiguousarray(patch))[0].transpose(1, 2, 0)
             if res.shape[:2] != (th * scale, tw * scale):
                 raise ValueError("model output %s does not match scale %d" % (res.shape, scale))
-            res, n_bad = guard(res, src[y:y + th, x:x + tw], scale)
-            guarded += n_bad
+            if guard_with is not None:
+                res, n_bad = guard(res, src[y:y + th, x:x + tw], scale, **guard_with)
+                guarded += n_bad
             # Fade only on sides shared with a neighbouring tile; the overlap actually used can be larger
             # than `overlap` for the last tile, so the fade is capped at the requested overlap.
             margin = (overlap // 2) * scale        # tile borders see too little context: discard them

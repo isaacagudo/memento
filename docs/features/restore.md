@@ -2,7 +2,9 @@
 
 Milestone: M7 (optional extra, independent of M2–M6). Decisions: [ADR 0013](../adr/0013-on-demand-restoration-on-the-model-worker.md),
 [ADR 0018](../adr/0018-motion-deblur-before-enlarging.md) (motion deblur), [ADR 0022](../adr/0022-photos-that-need-improvement-from-musiq.md)
-(deblur ticked for photos that need an improvement because they look blurred; first in ADR 0019).
+(deblur ticked for photos that need an improvement because they look blurred; first in ADR 0019),
+[ADR 0023](../adr/0023-worker-updates-itself.md) (the worker updates itself, fetches missing models, CPU or CoreML
+per run, live settings).
 
 Old, small and noisy photos can be enlarged and their faces restored with local models, one photo at a time, from
 the viewer; photos shaken during a long exposure can have the smear removed first. Each result is a new picture kept by memento; the original is never changed.
@@ -95,7 +97,7 @@ start when it is back; memento asks again every 10 s. A run cut short because th
 
 | Table (memento.db) | Holds |
 | --- | --- |
-| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation, refs, deblur, deblur_passes)` | One row per run (`refs`: `{face: [references]}` when restored with references; `deblur`: the motion-deblur model, or NULL, and its passes) |
+| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation, refs, deblur, deblur_passes, provider)` | One row per run (`refs`: `{face: [references]}` when restored with references; `deblur`: the motion-deblur model, or NULL, and its passes; `provider`: cpu or coreml asked for the run, NULL for the worker's default; `runner` ends with the provider really used) |
 
 ## Where the models run
 
@@ -110,6 +112,11 @@ models. Both print each run on the terminal: the model loaded and the providers 
 long loading took, the progress every 10 % with the time left, the faces found and the total; `--log-level debug`
 prints every tile. Ctrl+C on the worker stops the run in progress and quits; a second Ctrl+C quits at once.
 
+**CPU or CoreML per run.** When the worker offers more than one provider, the Restore panel has *Run on*: the
+worker's default, CPU or CoreML. The worker keeps a session per model and provider, so both stay loaded; models that
+CoreML splits up (SwinIR-L, MUSIQ) always run on the CPU. Time estimates are kept apart for runs that asked for a
+provider.
+
 CoreML compiles each model on first use (minutes for the large ones) and caches it in `~/.cache/memento/coreml`; if CoreML refuses a model, the CPU runs it. SwinIR-L always runs on the CPU: CoreML
 splits it into about 160 partitions, and a first run on an M1 Pro had not finished after 14 minutes, against about 7
 minutes per input megapixel on its CPU. Both NAFNet models run whole on CoreML: 2–4 s per megapixel on an M1 Pro
@@ -121,12 +128,48 @@ about 20 s per input megapixel. The panel estimates the time of a run from the m
 of the last runs of that model without faces, plus those of the deblur model alone when the step is on
 (`seconds_per_megapixel` in `GET /api/restore`).
 
+## Updates and live settings (ADR 0023)
+
+`memento worker --follow main` keeps the worker up to date by itself. A small supervisor runs the worker as a child
+process; every 15 minutes (`--check-every MINUTES`, 0 for only on request) and when asked from memento, the worker
+looks up the branch's latest commit in memento's repository. When it moved, the worker installs that commit into its
+own Python environment (with uv when installed, else pip), checks that the new code loads, and restarts once no run
+is in progress. Runs asked meanwhile wait for it (the worker answers `503 restarting`; memento tries again for up to
+two minutes, and queued runs stay queued). If the new code does not start, the supervisor puts the previous commit
+back; a failed commit is not tried again by the schedule.
+
+The **Restorations** page shows a *Model worker* box: the version and commit it runs, the branch it follows, the
+last check and updates, *Update now*, *Follow it* (another branch, to try a pull request; follow `main` again
+afterwards), *Restart*, and the live settings. Only branch names of memento's repository are accepted.
+
+The worker must have been installed once from the repository (`uv pip install "memento-photos[restore,vision] @
+git+https://github.com/isaacagudo/memento@main"`), needs git, and keeps its state in `worker-update.json` next to the
+token.
+
+**Models on first use.** A model the worker does not have, or whose file no longer matches the checksum in the code
+(a new release of it), is downloaded the first time a run needs it, with the progress in the panel, and checked by
+SHA-256 like `memento models get`. The panel lists such models with "downloads N MB the first time". So a new model
+is a commit that adds it to `restore/models.py` plus its file in a release. `memento worker --no-download` turns this
+off. A model file replaced by hand is loaded again on its next use.
+
+**Live settings** (`worker-tuning.json` next to the token, read at the start of every run):
+
+| Setting | Default | What |
+| --- | --- | --- |
+| `sr_overlap` | 32 | pixels of overlap between enlarging tiles |
+| `deblur_overlap` | 64 | pixels of overlap between motion-deblur tiles |
+| `guard` | 1 | tile guard on (1) or off (0) |
+| `guard_low`, `guard_high` | −0.1, 1.1 | model output accepted; outside it the picture is kept |
+| `guard_margin`, `guard_fade` | 16, 8 | pixels kept around a bad one, and the fade back |
+| `min_face` | 24 | smallest face restored without references, in original pixels |
+
 ## Commands
 
 ```
 memento models get                                                                 # choose and download the models
 memento models                                                                     # what is in the folder
 memento worker --listen 192.168.64.1 --provider coreml                             # on the Mac
+memento worker --listen 192.168.64.1 --provider coreml --follow main               # ... updating itself
 memento serve --worker http://192.168.64.1:8766                                     # on the VM
 memento serve --models ~/memento-models                                             # or: run them here
 ```
@@ -149,10 +192,13 @@ Copy `~/.config/memento/worker-token` from the worker machine to the same path o
 `GET /api/restorations/<id>/image[?v=<created ms>][&download=true]` (cached by the browser only with `v`, because
 run ids start again in every memento.db), `DELETE /api/restorations/<id>` (cancels a queued run or
 deletes a finished one), `POST /api/restorations/<id>/stop`, and `only=restored` on the timeline lists. The worker:
-`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=&references=&deblur=&deblur_passes=` with the PNG
-as the body (the answer's `X-Memento-Info` echoes the options; memento refuses a deblurred run from a worker that
-does not), or with references a zip of the picture, the references and their points (409 when stopped), all with
-`Authorization: Bearer <token>`.
+`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=&references=&deblur=&deblur_passes=&provider=` with the PNG
+as the body (the answer's `X-Memento-Info` echoes the options; memento refuses a deblurred run, or one that asked for
+a provider, from a worker that does not), or with references a zip of the picture, the references and their points
+(409 when stopped; 503 with `restarting` while it restarts), `GET|POST /update` (`{"branch": …}` to follow another
+one), `POST /restart`, `GET|PUT /tuning` (`{"values": {name: value or null}}`), all with
+`Authorization: Bearer <token>`. memento relays them as `GET /api/worker`, `POST /api/worker/update`,
+`POST /api/worker/restart` and `PUT /api/worker/tuning`.
 
 ## Not in this feature
 

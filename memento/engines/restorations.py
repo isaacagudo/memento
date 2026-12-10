@@ -19,7 +19,7 @@ log = logging.getLogger("memento.restore")
 RETRY_SECONDS = 10      # while the worker does not answer, queued runs wait and memento asks again this often
 
 COLUMNS = ("id", "hash", "model", "scale", "faces", "status", "error", "created", "finished", "seconds", "n_faces",
-           "width", "height", "file", "runner", "rotation", "refs", "deblur", "deblur_passes")
+           "width", "height", "file", "runner", "rotation", "refs", "deblur", "deblur_passes", "provider")
 
 
 def _row(r):
@@ -33,7 +33,7 @@ def _row(r):
 
 def _options(job):
     return Options(job["model"], job["scale"], job["faces"], bool(job["refs"]), job["deblur"],
-                   job["deblur_passes"] or 1)
+                   job["deblur_passes"] or 1, job["provider"] or None)
 
 
 class Restorations:
@@ -80,9 +80,9 @@ class Restorations:
             if not plan:
                 raise OptionsError("no face of this photo has references yet: choose them under its faces")
         cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created, rotation, refs, deblur, "
-                          "deblur_passes) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+                          "deblur_passes, provider) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
                           (h, opts.model, opts.scale, int(opts.faces), time.time(), turns,
-                           json.dumps(plan) if plan else None, opts.deblur, opts.deblur_passes))
+                           json.dumps(plan) if plan else None, opts.deblur, opts.deblur_passes, opts.provider))
         con.commit()
         self._start()
         self._wake.set()
@@ -120,14 +120,15 @@ class Restorations:
 
     def speeds(self, con, recent=5):
         """Seconds per input megapixel of each model, the median of its last finished runs of that model alone
-        (no faces; one pass of motion deblur alone for a deblur model): the viewer turns it into an estimate."""
+        (no faces; one pass of motion deblur alone for a deblur model): the viewer turns it into an estimate. Runs
+        that asked for a provider count under "model@provider" (ADR 0023), the others under the model id."""
         out = {}
-        rows = con.execute("SELECT COALESCE(model, deblur), seconds, width, height, scale FROM res_jobs "
+        rows = con.execute("SELECT COALESCE(model, deblur), seconds, width, height, scale, provider FROM res_jobs "
                            "WHERE status = 'done' AND faces = 0 AND (model IS NULL) <> (deblur IS NULL) "
                            "AND COALESCE(deblur_passes, 1) = 1 "
                            "AND seconds > 0 AND width > 0 AND height > 0 ORDER BY id DESC").fetchall()
-        for model, seconds, w, h, scale in rows:
-            per = out.setdefault(model, [])
+        for model, seconds, w, h, scale, provider in rows:
+            per = out.setdefault("%s@%s" % (model, provider) if provider else model, [])
             if len(per) < recent:
                 per.append(seconds / max(w * h / (scale * scale) / 1e6, 0.01))
         return {m: sorted(v)[len(v) // 2] for m, v in out.items()}
@@ -300,6 +301,8 @@ class Restorations:
         with open(tmp, "wb") as f:
             f.write(out)
         os.replace(tmp, dest)
+        where = getattr(self.runner, "where", None)
+        if where and info.get("provider"):
+            where = "%s (%s)" % (where, info["provider"])
         return {"file": rel, "seconds": info.get("seconds"), "n_faces": info.get("faces"),
-                "width": info.get("width"), "height": info.get("height"),
-                "runner": getattr(self.runner, "where", None)}
+                "width": info.get("width"), "height": info.get("height"), "runner": where}

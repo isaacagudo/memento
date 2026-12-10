@@ -1,6 +1,7 @@
 # 0013. On-demand photo restoration from the viewer, run on the model worker
 
-- Status: Accepted; amended by [0018](0018-motion-deblur-before-enlarging.md) (motion deblur for shaken photos)
+- Status: Accepted; amended by [0018](0018-motion-deblur-before-enlarging.md) (motion deblur for shaken photos) and
+  [0023](0023-worker-updates-itself.md) (the worker updates itself and fetches missing models)
 - Date: 2026-12-02
 
 ## Context

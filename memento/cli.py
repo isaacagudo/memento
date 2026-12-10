@@ -7,6 +7,7 @@
   memento serve --worker http://192.168.64.1:8766   # restoration on a model worker (ADR 0013)
   memento models get                         # choose and download the restoration models (~/memento-models)
   memento worker --listen 192.168.64.1 --provider coreml   # serve them to memento on another machine
+  memento worker --provider coreml --follow main   # ... and update itself from the repository (ADR 0023)
   memento analyze --worker http://192.168.64.1:8766   # CLIP scores: what each photo shows (ADR 0012)
   memento quality --worker http://192.168.64.1:8766   # MUSIQ: photos that need an improvement (ADR 0022)
   memento autorotate                         # turn sideways photos by their faces, undoable (ADR 0021)
@@ -325,7 +326,22 @@ def cmd_models(args):
     print("Done. Start the worker with: memento worker --models %s" % folder)
 
 
+def _worker_file(args, name):
+    """A file of the worker's own next to its token: update state, live settings (ADR 0023)."""
+    return os.path.join(os.path.dirname(os.path.abspath(os.path.expanduser(args.token_file))), name)
+
+
 def cmd_worker(args):
+    from .restore import update
+    supervised = bool(args.follow) and os.environ.get(update.CHILD_ENV) == "1"
+    if args.follow and not supervised:
+        # The supervisor: starts the real worker as a child and starts it again after an update (ADR 0023).
+        update.check_branch(args.follow)
+        print("memento worker %s: following branch %s of %s; checking %s" % (
+            __version__, args.follow, update.source(),
+            "every %d min" % args.check_every if args.check_every else "only when memento asks"), flush=True)
+        update.State(_worker_file(args, "worker-update.json")).update(branch=args.follow)
+        sys.exit(update.supervise(args.argv, _worker_file(args, "worker-update.json")))
     _logging(args)
     missing = _missing_restore_modules()
     if missing:
@@ -333,20 +349,42 @@ def cmd_worker(args):
     import uvicorn
     from .restore import engine
     from .restore.models import ModelDir
-    from .restore.worker import create_worker_app, read_or_create_token
-    models = ModelDir(args.models)
+    from .restore.tuning import Tuning
+    from .restore.worker import Control, create_worker_app, read_or_create_token
+    models = ModelDir(args.models, download=not args.no_download)
     present = models.available()
-    if not any(present.values()):
+    if not any(present.values()) and args.no_download:
         if not _offer_models(args.models):
             sys.exit("No model files in %s. Download them with: memento models get --dir %s"
                      % (models.folder, args.models))
         present = models.available()
     token, created = read_or_create_token(args.token_file)
-    runner = engine.LocalRunner(engine.Restorer(models, engine.Backend(args.provider, args.threads)),
+    tuning = Tuning(_worker_file(args, "worker-tuning.json"))
+    runner = engine.LocalRunner(engine.Restorer(models, engine.Backend(args.provider, args.threads), tuning),
                                 where="worker on %s" % args.listen)
-    print("memento worker %s on http://%s:%d (provider %s)" % (__version__, args.listen, args.port, args.provider))
+    updater = None
+    if supervised:
+        # Load now every module a run may import later: once a new commit is installed, this process must not
+        # mix in its files while it finishes the run in progress.
+        import importlib
+        for m in ("memento.restore.faces", "memento.restore.tiling", "memento.restore.download",
+                  "memento.vision.clip", "memento.vision.musiq", "memento.vision.wire", "starlette.concurrency"):
+            try:
+                importlib.import_module(m)
+            except ImportError:
+                pass
+        updater = update.Updater(update.State(_worker_file(args, "worker-update.json")),
+                                 every=args.check_every * 60)
+    control = Control(updater, tuning, supervised)
+    print("memento worker %s on http://%s:%d (provider %s; %s)" % (
+        __version__, args.listen, args.port, args.provider, ", ".join(runner.restorer.backend.providers())))
+    if updater is not None:
+        print("Updates: branch %s, commit %s%s" % (updater.branch, (updater.commit or "unknown")[:12],
+                                                     "" if updater.why_not is None else " (off: %s)" % updater.why_not))
     print("Models in %s: %s" % (models.folder, ", ".join("%s %s" % (k, "ok" if v else "missing")
                                                        for k, v in present.items())))
+    if not args.no_download:
+        print("A missing model is downloaded the first time a run needs it.")
     print("Token: %s%s. Copy this file to the machine that runs memento serve."
           % (os.path.expanduser(args.token_file), " (new)" if created else ""))
     import importlib.util
@@ -363,8 +401,12 @@ def cmd_worker(args):
             runner.cancel()
             super().handle_exit(sig, frame)
 
-    Server(uvicorn.Config(create_worker_app(runner, token), host=args.listen, port=args.port,
-                          log_level="warning")).run()
+    server = Server(uvicorn.Config(create_worker_app(runner, token, control), host=args.listen, port=args.port,
+                                   log_level="warning"))
+    control.server = server
+    server.run()
+    if control.exit_code is not None:
+        sys.exit(control.exit_code)
 
 
 def _worker_client(url, token_file):
@@ -771,6 +813,13 @@ def main(argv=None):
     p.add_argument("--port", type=int, default=DEFAULT_WORKER_PORT)
     p.add_argument("--token-file", default=DEFAULT_TOKEN_FILE,
                    help="token file, created if missing (default: %s)" % DEFAULT_TOKEN_FILE)
+    p.add_argument("--follow", metavar="BRANCH",
+                   help="update automatically from this branch of memento's repository: install its new commits "
+                        "and restart when idle (ADR 0023); memento can switch the branch from its Worker page")
+    p.add_argument("--check-every", type=int, default=15, metavar="MINUTES",
+                   help="with --follow: how often to look for a new commit (default: 15; 0: only when asked)")
+    p.add_argument("--no-download", action="store_true",
+                   help="never download a missing model (default: fetched, checked by SHA-256, when first needed)")
     _add_restore_args(p, local=False)
     p.set_defaults(func=cmd_worker)
     p = sub.add_parser("models", help="list or download the restoration models")
@@ -889,6 +938,7 @@ def main(argv=None):
     p.set_defaults(func=cmd_duplicates)
 
     args = ap.parse_args(argv)
+    args.argv = list(sys.argv[1:] if argv is None else argv)
     args.func(args)
 
 
