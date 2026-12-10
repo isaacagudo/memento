@@ -7,7 +7,8 @@
   memento serve --worker http://192.168.64.1:8766   # restoration on a model worker (ADR 0013)
   memento models get                         # choose and download the restoration models (~/memento-models)
   memento worker --listen 192.168.64.1 --provider coreml   # serve them to memento on another machine
-  memento analyze --worker http://192.168.64.1:8766   # CLIP scores: blurry and weak photos (ADR 0012, 0019)
+  memento analyze --worker http://192.168.64.1:8766   # CLIP scores: what each photo shows (ADR 0012)
+  memento quality --worker http://192.168.64.1:8766   # MUSIQ: photos that need an improvement (ADR 0022)
   memento autorotate                         # turn sideways photos by their faces, undoable (ADR 0021)
   memento people --scan --from 2004 --to 2006   # find every photo's faces, then group similar ones (ADR 0017)
 """
@@ -671,6 +672,60 @@ def cmd_analyze(args):
     con.close()
 
 
+def cmd_quality(args):
+    """MUSIQ scores and measures of every photo, the queue of those that need an improvement (ADR 0022); prints
+    numbers only."""
+    _logging(args)
+    db_path = os.path.abspath(args.db)
+    try:
+        con = mdb.connect(db_path)
+    except mdb.InventoryError as err:
+        sys.exit(str(err))
+    from .engines import catalog, quality
+    if args.cutoff is not None:
+        try:
+            quality.set_cutoff(con, args.cutoff)
+        except ValueError as err:
+            sys.exit(str(err))
+    if not args.counts_only:
+        catalog.refresh(con, log=print)
+        from .restore import engine
+        if args.worker:
+            runner = _worker_client(args.worker, args.worker_token_file)
+            reason = runner.ready()
+            if reason:
+                sys.exit(reason)
+        else:
+            import importlib.util
+            if importlib.util.find_spec("onnxruntime") is None:
+                sys.exit("Rating photos here needs onnxruntime (%s), or a worker: --worker URL." % VISION_EXTRA)
+            from .restore.models import MUSIQ_MODEL, ModelDir, ModelError
+            models = ModelDir(args.models)
+            try:
+                models.path(MUSIQ_MODEL)
+            except ModelError as err:
+                sys.exit("%s\nGet it with: memento models get %s --dir %s" % (err, MUSIQ_MODEL, args.models))
+            runner = engine.LocalRunner(engine.Restorer(models, engine.Backend("cpu", args.threads)))
+        print("Rating photos with MUSIQ on %s" % runner.where)
+        try:
+            stats = quality.analyze(con, runner, db_path, batch=args.batch, jobs=args.jobs, limit=args.limit,
+                                    everything=args.all, retry=args.retry)
+        except Exception as err:  # noqa: BLE001  model or worker: a clear message, no traceback
+            if args.log_level == "debug":
+                raise
+            sys.exit("Rating stopped: %s: %s" % (type(err).__name__, err))
+        print("Rated now: %d (%d could not be read or rated) in %.0f s." % (stats["done"], stats["failed"],
+                                                                            stats["seconds"]))
+    s = quality.summary(con)
+    c = quality.counts(con)
+    print("In all: %d photos rated, %d could not be." % (s["rated"], s["failed"]))
+    print("Photos under a MUSIQ score of %s: %s" % (
+        " | ".join(c["under"]), " | ".join("%d" % v for v in c["under"].values())))
+    print("A fifth or more burnt to white: %d (in the queue whatever the score)" % c["burnt"])
+    print("Needs improvement (under %g, burnt, with your marks): %d; marked yes / no: %d / %d"
+          % (s["cutoff"], c["queue"], c["marked_yes"], c["marked_no"]))
+
+
 def _add_restore_args(p, local=True):
     if local:
         p.add_argument("--models", metavar="FOLDER", help="folder with the restoration models (ONNX)")
@@ -727,7 +782,7 @@ def main(argv=None):
     p.add_argument("--yes", action="store_true", help="get the recommended models without asking")
     p.set_defaults(func=cmd_models)
 
-    p = sub.add_parser("analyze", help="score every photo with CLIP: blurry, weak, what it shows (numbers only)")
+    p = sub.add_parser("analyze", help="score every photo with CLIP: what it shows (numbers only)")
     p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
     p.add_argument("--worker", metavar="URL", help="run CLIP on a model worker, e.g. http://192.168.64.1:8766")
     p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
@@ -741,6 +796,25 @@ def main(argv=None):
     p.add_argument("--rescore", action="store_true", help="compute every score again")
     _add_restore_args(p, local=False)
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser("quality", help="rate every photo with MUSIQ: the ones that need an improvement (numbers only)")
+    p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
+    p.add_argument("--worker", metavar="URL", help="run MUSIQ on a model worker, e.g. http://192.168.64.1:8766")
+    p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
+                   help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)
+    p.add_argument("--models", metavar="FOLDER", default=DEFAULT_MODELS,
+                   help="without --worker: folder with the MUSIQ file (default: %s)" % DEFAULT_MODELS)
+    p.add_argument("--batch", type=int, default=16, help="previews per request (default: 16)")
+    p.add_argument("--jobs", type=int, default=4, help="originals read and measured at a time (default: 4)")
+    p.add_argument("--limit", type=int, default=0, help="rate at most this many new photos (a trial run)")
+    p.add_argument("--all", action="store_true", help="also non-personal pictures (icons, wallpapers…)")
+    p.add_argument("--retry", action="store_true", help="try again the photos that could not be read or rated")
+    p.add_argument("--cutoff", type=float, metavar="SCORE",
+                   help="photos scoring below this are in the queue; kept in memento.db (default: 50)")
+    p.add_argument("--counts-only", action="store_true", help="rate nothing: only print the counts")
+    p.add_argument("--threads", type=int, default=0, help="without --worker: CPU threads for MUSIQ (0: all)")
+    p.add_argument("--log-level", choices=("debug", "info", "warning"), default="info")
+    p.set_defaults(func=cmd_quality)
 
     p = sub.add_parser("autorotate", help="turn sideways photos by their faces, undoable (numbers only)")
     p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")

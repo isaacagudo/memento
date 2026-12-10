@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, Days, faceUrl, Filters, Item, NO_FILTERS, Picking, Queue, RestoreOverview, Summary } from "./api";
-import { count, QUEUE_LABELS, WEAK_LABELS } from "./format";
+import { count, QUALITY_QUEUE, QUEUE_LABELS } from "./format";
 import { AutoRotate } from "./AutoRotate";
 import { Duplicates } from "./Duplicates";
 import { People } from "./People";
@@ -248,29 +248,27 @@ export function App() {
             </ul>
             <p className="muted small">Fixing comes later; for now these are counts and filters.</p>
           </section>
-          {summary && summary.vision.analyzed > 0 && (
+          {summary && summary.quality.rated > 0 && (
             <section>
               <h3>Weak photos</h3>
               <ul className="inbox">
-                {(Object.keys(WEAK_LABELS) as Queue[]).map((q) => (
-                  <li key={q}>
-                    <button
-                      className={filters.only === q ? "on" : ""}
-                      title={WEAK_LABELS[q][1]}
-                      onClick={() => {
-                        set({ only: filters.only === q ? "" : q });
-                        if (route.view !== "timeline") navigate({ view: "timeline", group: null });
-                      }}
-                    >
-                      <span>{WEAK_LABELS[q][0]}</span>
-                      <span className="n">{count(summary.inbox[q] ?? 0)}</span>
-                    </button>
-                  </li>
-                ))}
+                <li>
+                  <button
+                    className={filters.only === "needs_improvement" ? "on" : ""}
+                    title={QUALITY_QUEUE[1]}
+                    onClick={() => {
+                      set({ only: filters.only === "needs_improvement" ? "" : "needs_improvement" });
+                      if (route.view !== "timeline") navigate({ view: "timeline", group: null });
+                    }}
+                  >
+                    <span>{QUALITY_QUEUE[0]}</span>
+                    <span className="n">{count(summary.inbox.needs_improvement ?? 0)}</span>
+                  </button>
+                </li>
               </ul>
               <p className="muted small">
-                CLIP scores of {count(summary.vision.analyzed)} photos, flagged from{" "}
-                {Math.round(summary.vision.threshold * 100)}%. Your marks in the viewer win.
+                MUSIQ scores of {count(summary.quality.rated)} photos, in the queue under{" "}
+                {Math.round(summary.quality.cutoff)}. Your marks in the viewer win.
               </p>
             </section>
           )}

@@ -35,7 +35,7 @@ photos because he cannot trust his memory. memento does the same with photos who
 | 🕰️ **Dates fixed in batches** | From file names, folders, neighbouring photos and camera clock offsets, always previewed and undoable | M3 |
 | 📦 **A clean library** | `YYYY/MM/` by date, deduplicated, tags written with ExifTool and verified, RAW kept with a JPEG | M3 |
 | 🗺️ **Places** | GPS from photos of the same event, GPX tracks, a map, and optional plugins that read clues in the picture | M4 |
-| 🔎 **Weak photos found** | CLIP, run locally or on a faster machine, scores every photo: queues of blurry, bad quality and dim indoor photos, with your own yes / no in the viewer; for blurry ones the Restore panel starts with motion deblur ticked | M6 |
+| 🔎 **Weak photos found** | MUSIQ, an open image-quality model run locally or on a faster machine, rates a preview of every original: one *Needs improvement* queue below a cut-off you choose, the likely reason (small, compressed, dark, burnt, blurred) and your own answer in the viewer; for blurred ones the Restore panel starts with motion deblur ticked | M6 |
 | 👪 **People** | Every photo's faces grouped by person in a tree: each join shows the pair of faces that made it and how similar they are, and any face shows the chain of faces that brought it into its group. Confirming, naming and removing wrong faces next | 🚧 phase 1 |
 | 🪄 **Old photos restored** | Remove the smear of photos shaken during a long exposure, enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine. Turn sideways photos without touching the file, by hand or automatically from their faces, each turn undoable. Mark the faces that matter, pick better faces of the same person from nearby photos as references, and restore those faces with them | M7 |
 
@@ -93,9 +93,11 @@ download itself on first start) and `memento serve --worker http://<that ip>:876
 needs `memento models get dmdnet` too (380 MB, non-commercial licence); removing motion blur, `memento models get
 nafnet-reds` (137 MB, MIT). See [docs/features/restore.md](docs/features/restore.md).
 
-Optional photo analysis (M6): `pip install 'memento-photos[vision]'`, `memento models get clip-b32` (CLIP ViT-B/32,
-610 MB, MIT), then `memento analyze --worker http://<that ip>:8766` (or `--models ~/memento-models` to run it here).
-The *Weak photos* queues appear in the sidebar. See [docs/features/vision.md](docs/features/vision.md).
+Optional photo analysis (M6): `pip install 'memento-photos[vision]'`, `memento models get musiq-koniq` (MUSIQ,
+110 MB, Apache-2.0), then `memento quality --worker http://<that ip>:8766` (or `--models ~/memento-models` to run it
+here); the *Needs improvement* queue appears in the sidebar, and `memento quality --cutoff SCORE` sets how strict it
+is. For subjects, `memento models get clip-b32` (CLIP ViT-B/32, 610 MB, MIT) and `memento analyze`. See
+[docs/features/vision.md](docs/features/vision.md).
 
 Optional automatic rotation: with the face detector (`memento models get yunet`, 0.2 MB, MIT, and OpenCV from
 `[restore]`, or a worker), "Turn sideways photos by their faces" in the sidebar, or `memento autorotate`, turns the
@@ -153,7 +155,7 @@ flowchart LR
 | M3 | Date fixer with preview and undo, camera offsets, export with tags, checked against Synology Photos | |
 | M4 | Events, places, GPX, map, location plugins with face blurring | |
 | M5 | Desktop wrapper, Windows, translations | |
-| M6 | Optional photo analysis: weak photos and their marks, deblur suggested for blurry ones (local CLIP, optional model worker); subjects and similar pictures next | 🚧 |
+| M6 | Optional photo analysis: photos that need an improvement (MUSIQ) and their marks, deblur suggested for blurred ones, CLIP embeddings (local models, optional model worker); subjects and similar pictures next | 🚧 |
 | M7 | Optional photo restoration from the viewer: remove motion blur, enlarge, restore faces, compare models (local models, optional model worker) | |
 | People | Faces of every photo grouped in a tree with the reason for each join; confirm, name, remove, search next | 🚧 |
 

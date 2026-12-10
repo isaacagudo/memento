@@ -1,6 +1,6 @@
 # 0019. Weak-photo flags from CLIP scores, with the user's marks, and the deblur step suggested for blurry photos
 
-- Status: Accepted
+- Status: Superseded in part by [0022](0022-photos-that-need-improvement-from-musiq.md) (the flags are no longer queues)
 - Date: 2026-12-06
 
 ## Context

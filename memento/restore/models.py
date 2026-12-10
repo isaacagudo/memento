@@ -27,7 +27,7 @@ class ModelInfo:
     kind: str          # "deblur" (motion deblur, same size), "sr" (super-resolution), "face" (face restoration),
                        # "face-refs" (face restoration with
                        # references of the same person) and its "refs-dict", "detector" or "recognizer";
-                       # "clip", "clip-text", "clip-tokenizer" (photo analysis, ADR 0012)
+                       # "clip", "clip-text", "clip-tokenizer" (photo analysis, ADR 0012); "quality" (ADR 0022)
     file: str          # path inside the models folder
     sha256: str
     label: str
@@ -46,6 +46,9 @@ class ModelInfo:
             return mirror.rstrip("/") + "/" + self.file
         return self.url or RELEASE + self.file
 
+
+MUSIQ_FILE_ID = "musiq-koniq"
+MUSIQ_SHA256 = "d7518e529bfceb2003c26cca40452a0f8244c694fc092f6c0c49f13a1a01b1a9"
 
 MODELS = {m.id: m for m in (
     ModelInfo("general-x4v3", "sr", "realesr-general-x4v3-dn0.5_256.onnx",
@@ -100,12 +103,18 @@ MODELS = {m.id: m for m in (
     ModelInfo("clip-b32-tokenizer", "clip-tokenizer", "ViT-B-32__openai/textual/tokenizer.json",
               "6d9109cc838977f3ca94a379eec36aecc7c807e1785cd729660ca2fc0171fb35", "CLIP tokenizer", "MIT", note="splits the prompts into tokens",
               size=3_640_000, url=IMMICH_CLIP + "textual/tokenizer.json", recommended=False),
+    # MUSIQ, Google Research's KonIQ-10k checkpoint (Apache-2.0), exported to ONNX by scripts/export_quality_model.py
+    # with a dynamic sequence length; CPU only: CoreML handles that dynamic shape poorly (ADR 0022).
+    ModelInfo(MUSIQ_FILE_ID, "quality", "MUSIQ_koniq.onnx", MUSIQ_SHA256,
+              "MUSIQ (KonIQ-10k)", "Apache-2.0", note="rates each photo's technical quality: weak photos (ADR 0022)",
+              accelerate=False, size=109_615_872, recommended=False),
 )}
 
 FACE_MODEL, DETECTOR, RECOGNIZER = "codeformer", "yunet", "sface"
 DEBLUR_MODEL = "nafnet-reds"      # the default motion-deblur model (ADR 0018)
 REF_MODEL, REF_DICT = "dmdnet", "dmdnet-dict"
 CLIP_VISUAL, CLIP_TEXT, CLIP_TOKENIZER = "clip-b32", "clip-b32-text", "clip-b32-tokenizer"
+MUSIQ_MODEL = MUSIQ_FILE_ID
 
 
 class ModelError(Exception):

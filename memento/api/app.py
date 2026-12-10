@@ -21,7 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
 from .. import db as mdb
-from ..engines import autorotate, catalog, duplicates, people, preview, rotations, tags, vision
+from ..engines import autorotate, catalog, duplicates, people, preview, quality, rotations, tags, vision
 from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
@@ -119,6 +119,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         out["version"] = __version__
         out["exiftool"] = tags.status()
         out["vision"] = vision.summary(store.con())
+        out["quality"] = quality.summary(store.con())
         out["autorotate"] = autorotate.summary(store.con())
         return out
 
@@ -151,6 +152,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
             raise HTTPException(404, "unknown asset")
         out["duplicates"] = duplicates.membership(store.con(), h)
         out["vision"] = vision.asset_info(store.con(), h)
+        out["quality"] = quality.asset_info(store.con(), h)
         out["autorotate"] = autorotate.info(store.con(), h)
         prev_h, next_h = catalog.neighbours(store.con(),
                                             filters(kind, camera, source, only, nonpersonal, hide_versions), h)
@@ -280,6 +282,19 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
             return {"vision": vision.mark(con, h, flag, value)}
         except ValueError as err:
             raise HTTPException(400, str(err))
+
+    @app.put("/api/assets/{h}/quality")
+    def quality_mark(h: str, value: Optional[bool] = Body(..., embed=True)):
+        """The user's answer for "needs an improvement": true, false, or null to go back to the MUSIQ score
+        (ADR 0022). Stored in memento.db."""
+        check_hash(h)
+        con = store.con()
+        row = con.execute("SELECT kind FROM inv.media WHERE hash = ?", (h,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "unknown asset")
+        if row[0] not in ("image", "raw"):
+            raise HTTPException(400, "only photos are rated")
+        return {"quality": quality.mark(con, h, value)}
 
     @app.get("/api/assets/{h}/original")
     def original(h: str):

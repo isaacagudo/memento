@@ -14,8 +14,7 @@ from collections import defaultdict
 from datetime import datetime
 
 from ..db import get_meta, open_inventory, set_meta
-from ..vision import labels as vision_labels
-from . import autorotate, duplicates, rotations
+from . import autorotate, duplicates, quality, rotations
 
 PLACEHOLDER_DAYS = ("01-01",)  # a content date on 1 January at midnight is usually an unset clock
 
@@ -250,8 +249,9 @@ QUEUES = {
     "unreadable": "a.status <> 'ok'",
     "near_duplicates": "EXISTS (SELECT 1 FROM main.dup_members d WHERE d.hash = a.hash)",
     "restored": "EXISTS (SELECT 1 FROM main.res_jobs j WHERE j.hash = a.hash AND j.status = 'done')",
-    # weak photos found by photo analysis (ADR 0012, ADR 0019): a CLIP score over the threshold, or the user's mark
-    **{flag: vision_labels.flag_sql(flag) for flag in vision_labels.FLAGS},
+    # photos that need an improvement (ADR 0022, replacing the CLIP flags of ADR 0019): a MUSIQ score under the
+    # user's cut-off, or the user's mark
+    **quality.QUEUE_SQL,
     # photos turned by their faces, and those whose faces disagree (ADR 0021)
     **autorotate.QUEUE_SQL,
 }

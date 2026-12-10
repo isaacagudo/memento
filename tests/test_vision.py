@@ -138,7 +138,7 @@ def test_unreadable_thumbnails_are_recorded_not_retried(analysed):
     assert vision.embed(con, runner, retry=True)["done"] == 1
 
 
-def test_weak_photo_queue_and_marks(analysed):
+def test_clip_flags_and_marks(analysed):
     con, db, _, _, files = analysed
     app = create_app(db, token=TOKEN, hosts=["testserver"])
     with TestClient(app) as c:
@@ -147,9 +147,7 @@ def test_weak_photo_queue_and_marks(analysed):
         assert s["vision"]["analyzed"] == len(files) - 1 and s["vision"]["model"] == labels.MODEL
         n = con.execute("SELECT COUNT(*) FROM main.vis_scores WHERE label = 'sharpness.blurry' AND score >= 0.8 "
                         "AND hash <> ?", (blake(files["icon"]),)).fetchone()[0]
-        assert s["inbox"]["blurry"] == n > 0
-        days = c.get("/api/days", params={"only": "blurry"}).json()
-        assert sum(d[1] for d in days["days"]) + days["undated"] == n
+        assert n > 0 and "blurry" not in s["inbox"]     # the CLIP flags are no longer queues (ADR 0022)
 
         dinner, beach = blake(files["dinner"]), blake(files["beach"])
         v = c.get("/api/assets/" + dinner).json()["vision"]
@@ -161,9 +159,7 @@ def test_weak_photo_queue_and_marks(analysed):
         assert r["flags"] == [f for f in r["flags"] if f != "blurry"] and not r["suggest_deblur"]
         r = c.put("/api/assets/%s/vision/blurry" % beach, json={"value": True}).json()["vision"]
         assert "blurry" in r["flags"] and r["suggest_deblur"] and r["marks"] == {"blurry": True}
-        assert c.get("/api/summary").json()["inbox"]["blurry"] == n
         c.put("/api/assets/%s/vision/blurry" % dinner, json={"value": None})
-        assert c.get("/api/summary").json()["inbox"]["blurry"] == n + 1
         assert c.put("/api/assets/%s/vision/sharp" % beach, json={"value": True}).status_code == 400
         assert c.put("/api/assets/%s/vision/blurry" % ("0" * 40), json={"value": True}).status_code == 404
         c2 = vision.counts(con)

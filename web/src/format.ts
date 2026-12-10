@@ -110,11 +110,17 @@ export const ROTATION_LABELS: Record<string, [string, string]> = {
   ],
 };
 
-// Weak photos (ADR 0019): queue label, tooltip, and the viewer's question.
-export const WEAK_LABELS: Record<string, [string, string, string]> = {
-  blurry: ["Blurry", "CLIP rates the photo blurry (camera shake or missed focus), or you marked it so", "Blurry?"],
-  bad_quality: ["Bad quality", "CLIP rates the photo low quality: noise, heavy compression, a poor shot", "Bad quality?"],
-  dim_indoors: ["Dim indoors", "CLIP sees a dimly lit indoor photo", "Dim indoors?"],
+// Photos that need an improvement (ADR 0022): queue label and tooltip, and the reasons the measures suggest.
+export const QUALITY_QUEUE: [string, string] = [
+  "Needs improvement",
+  "MUSIQ rates the photo under your cut-off (blurred, shaken, small, compressed, dark…), or you marked it so",
+];
+export const QUALITY_REASONS: Record<string, string> = {
+  small: "small: enlarge",
+  compressed: "heavily compressed",
+  dark: "dark",
+  burnt: "burnt highlights (white sky or wall)",
+  blurred: "probably blurred or shaken",
 };
 
 export function megapixels(w: number | null, h: number | null): string {

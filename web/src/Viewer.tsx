@@ -15,12 +15,11 @@ import {
   RawTags,
   RestoreJob,
   RestoreModel,
+  QualityInfo,
   thumbUrl,
-  VisionInfo,
-  WeakFlag,
 } from "./api";
 import { FaceOverlay, FacesPanel, RefPicker, useFaces } from "./Faces";
-import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, timestamp, WEAK_LABELS } from "./format";
+import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, QUALITY_QUEUE, QUALITY_REASONS, timestamp } from "./format";
 import { Compare, jobLabel, RestorePanel, Side } from "./Restore";
 
 interface Props {
@@ -30,7 +29,7 @@ interface Props {
   onGo: (hash: string) => void;
   onCompare: (hash: string) => void;
   onPatch: (hash: string, patch: Partial<Item>) => void; // the timeline shows a rotation or restoration at once
-  onChanged?: () => void; // a weak-photo mark changed the queues' counts
+  onChanged?: () => void; // a quality mark changed the queues' counts
   picking: Picking | null; // choosing references for a face (kept while moving between photos)
   onPicking: (p: Picking | null) => void;
 }
@@ -202,10 +201,10 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, onCha
                 (e) => setError(String(e)),
               )
             }
-            onMark={(flag, value) =>
-              api.markVision(hash, flag, value).then(
-                (v) => {
-                  setA((d) => (d && d.media.hash === hash ? { ...d, vision: v } : d));
+            onMark={(value) =>
+              api.markQuality(hash, value).then(
+                (q) => {
+                  setA((d) => (d && d.media.hash === hash ? { ...d, quality: q } : d));
                   onChanged?.();
                 },
                 (e) => setError(String(e)),
@@ -240,7 +239,7 @@ interface DetailsProps {
   onCompare: (hash: string) => void;
   onRotate: (turns: number) => void;
   onAuto: (action: "undo" | "accept") => void;
-  onMark: (flag: WeakFlag, value: boolean | null) => void;
+  onMark: (value: boolean | null) => void;
   onCount: (done: number) => void;
   refFaces: number;
   selected: RestoreJob | null;
@@ -249,48 +248,35 @@ interface DetailsProps {
 
 const TURNED = ["", "turned right", "upside down", "turned left"];
 
-const pct = (x: number) => `${Math.round(x * 100)}%`;
-
-// What photo analysis says about this photo (ADR 0019), and the user's answer for each weak-photo flag.
-function VisionNote({ v, onMark }: { v: VisionInfo; onMark: (flag: WeakFlag, value: boolean | null) => void }) {
-  if (!v.analyzed && !Object.keys(v.marks).length)
-    return <p className="muted small">Photo analysis could not read this thumbnail{v.error ? `: ${v.error}` : ""}.</p>;
-  const shown = (Object.keys(WEAK_LABELS) as WeakFlag[]).filter(
-    (f) => v.flags.includes(f) || f in v.marks || (v.scores[f] ?? 0) >= 0.5,
-  );
+// What the quality rating says about this photo (ADR 0022), and the user's answer: does it need an improvement?
+function QualityNote({ q, onMark }: { q: QualityInfo; onMark: (value: boolean | null) => void }) {
+  if (!q.rated && q.mark === null)
+    return <p className="muted small">This photo could not be rated{q.error ? `: ${q.error}` : ""}.</p>;
   return (
     <div className="vision">
-      <p className="muted small">
-        Photo analysis (CLIP){v.subject ? ` · looks like ${v.subject.label.replace(/_/g, " ")}` : ""}
-        {shown.length === 0 ? " · nothing weak found" : ""}
-      </p>
-      {shown.map((f) => {
-        const mark = v.marks[f];
-        const flagged = v.flags.includes(f);
-        return (
-          <div key={f} className={"weak" + (flagged ? " on" : "")}>
-            <span title={WEAK_LABELS[f][1]}>
-              {WEAK_LABELS[f][0]} {pct(v.scores[f] ?? 0)}
-              {f === "blurry" && (v.scores.blurry ?? 0) >= 0.5 && (
-                <span className="muted small">
-                  {" "}
-                  · {v.scores.motion >= 0.5 ? "looks like camera shake" : "looks like missed focus"} (
-                  {pct(v.scores.motion >= 0.5 ? v.scores.motion : 1 - v.scores.motion)})
-                </span>
-              )}
+      <div className={"weak" + (q.flagged ? " on" : "")}>
+        <span title={QUALITY_QUEUE[1]}>
+          {q.flagged ? "Needs improvement" : "Quality"}
+          {q.score !== null && (
+            <span className="muted small">
+              {" "}
+              · MUSIQ {Math.round(q.score)} (cut-off {Math.round(q.cutoff)})
             </span>
-            <span className="marks">
-              <button className={mark === true ? "on" : ""} onClick={() => onMark(f, mark === true ? null : true)}>
-                Yes
-              </button>
-              <button className={mark === false ? "on" : ""} onClick={() => onMark(f, mark === false ? null : false)}>
-                No
-              </button>
-            </span>
-          </div>
-        );
-      })}
-      {v.suggest_deblur && (
+          )}
+          {q.reasons.length > 0 && (
+            <span className="muted small"> · {q.reasons.map((r) => QUALITY_REASONS[r] ?? r).join(", ")}</span>
+          )}
+        </span>
+        <span className="marks" title="Your answer wins over the score; press it again to take it back">
+          <button className={q.mark === true ? "on" : ""} onClick={() => onMark(q.mark === true ? null : true)}>
+            Needs it
+          </button>
+          <button className={q.mark === false ? "on" : ""} onClick={() => onMark(q.mark === false ? null : false)}>
+            It is fine
+          </button>
+        </span>
+      </div>
+      {q.suggest_deblur && (
         <p className="muted small">“Correct motion blur first” is ticked in Restore for this photo.</p>
       )}
     </div>
@@ -409,11 +395,11 @@ function Details({ a, facesPanel, onCompare, onRotate, onAuto, onMark, onCount, 
           </button>
         </p>
       )}
-      {a.vision && <VisionNote v={a.vision} onMark={onMark} />}
+      {a.quality && <QualityNote q={a.quality} onMark={onMark} />}
       {facesPanel}
       {(m.kind === "image" || m.kind === "raw") && (
         <RestorePanel
-          suggestDeblur={!!a.vision?.suggest_deblur}
+          suggestDeblur={!!a.quality?.suggest_deblur}
           hash={m.hash as string}
           width={((a.rotation % 2 ? m.height : m.width) as number) ?? null}
           height={((a.rotation % 2 ? m.width : m.height) as number) ?? null}
