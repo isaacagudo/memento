@@ -300,6 +300,24 @@ def test_faces_with_little_detail(tmp_path):
     assert seen["total"] == 1 and seen["items"][0]["value"] == 10 and seen["measure"] == "detail"
 
 
+def test_one_pair_does_not_carry_a_face_into_a_group(tmp_path):
+    """A good face like one face of a group only (one lucky pair, sunglasses) does not join it, nor what is like
+    that face: two branches need two pairs across them from fx.SAME."""
+    con = _db(tmp_path)
+    e = np.eye(128)
+    group = [_add(con, "g%d" % k, e[0] + 0.3 * e[10 + k]) for k in range(4)]
+    shades = 0.3 * e[0] + 0.74 * e[10] + 0.6 * e[3]                    # 0.50 like g0, 0.29 like the others
+    s = _add(con, "shades", shades)
+    x = _add(con, "x", 0.41 * shades / np.linalg.norm(shades) + np.sqrt(1 - 0.41 ** 2) * e[50])   # 0.41 like it
+    info = people.build(con)
+    assert info["refused"]["few votes"] >= 1
+    assert set(group) in _groups(con).values()
+    assert con.execute("SELECT grp FROM ppl_faces WHERE face = ?", (s,)).fetchone()[0] != \
+        con.execute("SELECT grp FROM ppl_faces WHERE face = ?", (group[0],)).fetchone()[0]
+    assert not any(x in g and group[0] in g for g in _groups(con).values())
+    assert people.build(con, gate={"core_votes": 1})["groups"] == 1                # one pair was enough before
+
+
 def test_a_face_like_everyone_is_left_out(tmp_path):
     """An object or a statue near the middle of every face looks a little like many people: it would glue them
     together, so it stays out. A person's most typical face, surely like its own, is not counted."""

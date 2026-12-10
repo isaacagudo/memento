@@ -58,6 +58,8 @@ MAX_COVERED = 0.70      # CLIP: a face more likely covered (sunglasses, a mask, 
 CORE_SCORE = 0.90       # the core of the tree: faces the detector is this sure of,
 CORE_QUALITY = 0.50     # and this good (size in the analysed picture, sharpness, frontal: faces.quality)
 ATTACH = 0.50           # any other face only joins a group of 2 core faces or more, at least this similar to one
+CORE_VOTES = 2          # two branches of the core join only if this many pairs across them are at least fx.SAME
+                        # similar (two single faces: their own pair): one pair alone does not carry a face in
 ATTACH_VOTES = 2        # and only if this many of its nearest core faces (from fx.SAME) are of that group, twice as
                         # many as of any other group: one lucky pair is not enough
 MAX_LOOKALIKES = 30     # faces of other photos that have it among their K_NEAR nearest, below SURE: more is a
@@ -66,7 +68,7 @@ MAX_LOOKALIKES = 30     # faces of other photos that have it among their K_NEAR 
 
 GATE = {"min_score": MIN_SCORE, "min_px": MIN_PX, "min_sharpness": MIN_SHARPNESS, "max_roll": MAX_ROLL,
         "max_yaw": MAX_YAW, "max_lookalikes": MAX_LOOKALIKES, "core_score": CORE_SCORE, "core_quality": CORE_QUALITY,
-        "attach": ATTACH, "attach_votes": ATTACH_VOTES, "min_person": MIN_PERSON, "max_covered": MAX_COVERED,
+        "attach": ATTACH, "attach_votes": ATTACH_VOTES, "core_votes": CORE_VOTES, "min_person": MIN_PERSON, "max_covered": MAX_COVERED,
         "min_detail": MIN_DETAIL, "core_detail": CORE_DETAIL}
 LIKE_MANY = "like many faces"
 NOT_PERSON = "not a person"
@@ -433,8 +435,28 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
         csize[big] += csize[small]
         dates[big] = (nodes[-1]["first"], nodes[-1]["last"])
         top[big] = node
+        branch[big] += branch[small]
+        branch[small] = None
 
     # 1. the core: good faces, from the most similar pair down
+    branch = [[i] for i in range(n)]
+    sure_near = collections.defaultdict(list)          # pairs at least fx.SAME similar: the votes between branches
+    for i, j, s in edges:
+        if s >= fx.SAME:
+            sure_near[i].append(j)
+            sure_near[j].append(i)
+
+    def votes(ra, rb, need):
+        small, big = (ra, rb) if size[ra] <= size[rb] else (rb, ra)
+        k = 0
+        for f in branch[small]:
+            for g in sure_near[f]:
+                if root(g) == big:
+                    k += 1
+                    if k >= need:
+                        return True
+        return False
+
     for i, j, s in edges:
         ri, rj = root(i), root(j)
         if ri == rj:
@@ -446,6 +468,9 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
         c = float(sums[ri] @ sums[rj]) / (size[ri] * size[rj])
         if c < cohesion:
             refused["cohesion"] += 1
+            continue
+        if size[ri] + size[rj] > 2 and not votes(ri, rj, gate["core_votes"]):
+            refused["few votes"] += 1
             continue
         merge(i, j, s, c)
 

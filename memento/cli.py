@@ -796,6 +796,8 @@ def main(argv=None):
                    help="core of the tree: least quality (size, sharpness, frontal; 0-1), 0.50" + kept)
     p.add_argument("--attach", type=float,
                    help="other faces join a group only this similar to one of its core faces, 0.50" + kept)
+    p.add_argument("--core-votes", type=int,
+                   help="core branches join only with this many pairs across them from 0.363, 2" + kept)
     p.add_argument("--attach-votes", type=int,
                    help="and only if this many of their nearest core faces are of that group, 2" + kept)
     p.add_argument("--worker", metavar="URL", help="find the faces on a model worker, e.g. http://192.168.64.1:8766")

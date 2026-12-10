@@ -28,7 +28,7 @@ Decision: [ADR 0017](../adr/0017-people-tree-of-similar-faces.md). Builds on [fa
 Command line, numbers only: `memento people --scan [--from DATE] [--to DATE] [--all] [--retry] [--limit N]
 [--worker URL | --models DIR]`, `memento people --build [--link 0.25] [--cohesion 0.30] [--min-score 0.6] [--min-px 20] [--min-sharpness 15]
 [--max-roll 30] [--max-yaw 0.45] [--max-lookalikes 30] [--core-score 0.9] [--core-quality 0.5]
-[--attach 0.5] [--attach-votes 2] [--min-person 0.5] [--max-covered 0.7] [--min-detail 20] [--core-detail 24]`, `memento people --kinds [--worker URL | --models DIR]`
+[--attach 0.5] [--attach-votes 2] [--core-votes 2] [--min-person 0.5] [--max-covered 0.7] [--min-detail 20] [--core-detail 24]`, `memento people --kinds [--worker URL | --models DIR]`
 (CLIP on each face, then the tree), and `memento people`
 for the counts (photos analysed, faces, groups by size and by their weakest join, the five largest groups with
 their mean similarity, the faces left out of the tree by reason, and the thresholds). Thresholds stay as the last
@@ -60,7 +60,8 @@ tree had them until changed, from the command line or the view, and a scan build
    never of its own photo, from 0.25 up.
 3. **Merges.** The pairs are taken from the most similar down. A pair joins its two branches unless they are
    already one, they hold faces of the same photo, or their cohesion (mean similarity of every pair across them,
-   `sum_a · sum_b / (n_a n_b)`) is below 0.30. Each merge is a row of `ppl_nodes`: its parent merge, its group, the
+   `sum_a · sum_b / (n_a n_b)`) is below 0.30, or fewer than `core_votes` (2) pairs across them are >= 0.363
+(*few votes*; two single faces need only their own pair). Each merge is a row of `ppl_nodes`: its parent merge, its group, the
    pair `a`, `b` and their similarity, the cohesion, the size and the dates. Only the **core** merges like this:
    faces with detector score >= 0.90 and `faces.quality` (with the analysed width) >= 0.50. Then each other face,
    its K_NEAR most similar core faces from the most similar pair down (`_attachments`), joins as a leaf a group of
@@ -76,7 +77,7 @@ tree had them until changed, from the command line or the view, and a scan build
 
 API: `GET /api/people` (scan status and progress, counts, tree numbers), `POST /api/people/scan`
 (`{"start", "end", "everything", "retry"}`), `POST /api/people/scan/stop`, `POST /api/people/tree`
-(`{"link", "cohesion", "gate": {"min_score", "min_px", "min_sharpness", "max_roll", "max_yaw", "max_lookalikes", "core_score", "core_quality", "attach", "attach_votes", "min_person", "max_covered", "min_detail", "core_detail"}}`, what is not
+(`{"link", "cohesion", "gate": {"min_score", "min_px", "min_sharpness", "max_roll", "max_yaw", "max_lookalikes", "core_score", "core_quality", "attach", "attach_votes", "core_votes", "min_person", "max_covered", "min_detail", "core_detail"}}`, what is not
 given as in the last tree, in the background), `GET /api/people/left-out?reason=&offset=&limit=&worst=`,
 `GET /api/people/groups?offset=&limit=&min_size=`,
 `GET /api/people/groups/<id>` (every merge and face), `GET /api/people/ungrouped`, `GET /api/faces/<id>/path`,

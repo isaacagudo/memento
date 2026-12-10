@@ -35,6 +35,9 @@ looks like B and B like C, so A and C end up together.
      At 0.20 the large groups still chained (small children of different families in one group); 0.30 keeps them
      tight while leaving most people in one or a few groups.
    - **Never two faces of one photo** in one branch.
+   - **Two pairs, not one:** two branches join only if at least two pairs across them are 0.363 or more similar
+     (two single faces: their own pair), so one lucky pair (sunglasses, a face looking down) does not carry a face
+     into a group, nor the faces like it.
    - **Groups grow from the best faces.** Only the core (detector score 0.90 or more and quality 0.50 or more:
      size in the analysed picture, sharpness, frontal) joins by the two rules above. Every other face that can be
      compared then joins, as a leaf, a group of two core faces or more if it is at least 0.50 like one of them, its
