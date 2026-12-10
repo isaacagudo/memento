@@ -26,7 +26,7 @@ Decision: [ADR 0017](../adr/0017-people-tree-of-similar-faces.md). Builds on [fa
   A field there sets that threshold and builds the tree again, so the owner judges each threshold by eye.
 
 Command line, numbers only: `memento people --scan [--from DATE] [--to DATE] [--all] [--retry] [--limit N]
-[--worker URL | --models DIR]`, `memento people --build [--link 0.25] [--cohesion 0.30] [--min-score 0.6] [--min-px 20] [--min-sharpness 15]
+[--worker URL | --models DIR]`, `memento people --build [--link 0.5] [--cohesion 0.30] [--min-score 0.6] [--min-px 20] [--min-sharpness 15]
 [--max-roll 30] [--max-yaw 0.45] [--max-lookalikes 30] [--core-score 0.9] [--core-quality 0.5]
 [--attach 0.5] [--attach-votes 2] [--core-votes 2] [--min-person 0.5] [--max-covered 0.7] [--min-detail 20] [--core-detail 24]`, `memento people --kinds [--worker URL | --models DIR]`
 (CLIP on each face, then the tree), and `memento people`
@@ -57,7 +57,7 @@ tree had them until changed, from the command line or the view, and a scan build
    animal and object, and P(covered) against clear. Under `min_person` (0.50) a face is left out as *not a
    person*; over `max_covered` (0.70; a zero-shot choice between two classes is overconfident) it is not in the core.
    `tree_info` counts them by reason, so the owner sees what the tree does not show. Each face keeps its 10 most similar faces and its 10 most similar faces of other days,
-   never of its own photo, from 0.25 up.
+   never of its own photo, from `link` (0.50) up.
 3. **Merges.** The pairs are taken from the most similar down. A pair joins its two branches unless they are
    already one, they hold faces of the same photo, or their cohesion (mean similarity of every pair across them,
    `sum_a · sum_b / (n_a n_b)`) is below 0.30, or fewer than `core_votes` (2) pairs across them are >= 0.363

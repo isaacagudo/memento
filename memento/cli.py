@@ -774,7 +774,7 @@ def main(argv=None):
     p.add_argument("--kinds", action="store_true",
                    help="look at each face with CLIP (statue, painting, animal, object; sunglasses), then build")
     kept = " until changed (then as the last tree)"
-    p.add_argument("--link", type=float, help="least similarity of a pair that joins: 0.25" + kept)
+    p.add_argument("--link", type=float, help="least similarity of a pair that joins: 0.50" + kept)
     p.add_argument("--cohesion", type=float,
                    help="least mean similarity between two branches that join: 0.30" + kept)
     p.add_argument("--min-score", type=float, help="faces in the tree: least detector score, 0.60" + kept)

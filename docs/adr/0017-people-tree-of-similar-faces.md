@@ -28,8 +28,10 @@ looks like B and B like C, so A and C end up together.
    restoration goes first.
 2. **A tree of similar faces**, rebuilt as a whole after each scan or on demand (some seconds for tens of thousands
    of faces). Each face's neighbours are its 10 most similar faces and its 10 most similar faces of other days (or
-   a person's many faces of one party would hide the other years). Pairs of at least 0.25 join their branches from
-   the most similar down, like single linkage, with two rules:
+   a person's many faces of one party would hide the other years). Pairs of at least 0.50 join their branches from
+   the most similar down, like single linkage. **Solid groups first** (the owner's choice): a person split in
+   several groups is fine, because the owner merges them by hand (a child growing up); two people in one group is
+   not. So no pair under 0.50 ever joins, with these rules:
    - **Cohesion:** two branches join only if their faces are, on average, at least 0.30 similar. The mean of every
      pair is exact and cheap from the sums of the unit vectors. This stops chains between different people.
      At 0.20 the large groups still chained (small children of different families in one group); 0.30 keeps them

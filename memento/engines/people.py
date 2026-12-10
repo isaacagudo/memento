@@ -27,7 +27,8 @@ from . import rotations
 
 log = logging.getLogger("memento.people")
 
-LINK = fx.POSSIBLE      # 0.25: a pair of faces less similar than this never joins two branches
+LINK = 0.50             # a pair of faces less similar than this never joins two branches: solid groups first; the
+                        # owner merges groups of one person by hand (a child growing up)
 COHESION = 0.30         # two branches join only if their faces are, on average, at least this similar
 SURE = 0.50             # a merge this similar is "sure"; from fx.SAME (0.363) "probable"; below, "doubtful"
 K_NEAR = 10             # neighbours of each face: its most similar faces anywhere,
@@ -381,7 +382,7 @@ def build(con, link=LINK, cohesion=COHESION, gate=None, log=None):
     if unknown:
         raise ValueError("unknown thresholds: %s" % ", ".join(sorted(unknown)))
     ids, vecs, pid, did, meta, out = _load(con, gate)
-    like = _lookalikes(vecs, pid, link)
+    like = _lookalikes(vecs, pid, fx.POSSIBLE)
     many = {ids[i]: int(c) for i, c in enumerate(like) if c > gate["max_lookalikes"]}
     if many:
         keep = np.array([c <= gate["max_lookalikes"] for c in like])
