@@ -1,4 +1,5 @@
-"""``memento worker``: the restoration models served over HTTP for memento on another machine (ADR 0013).
+"""``memento worker``: the restoration and photo-analysis models served over HTTP for memento on another machine
+(ADR 0013, ADR 0012).
 
 Typical use: memento runs in a Linux VM next to the backups, and the worker runs on the Mac that hosts it, where
 CoreML is much faster. The worker keeps nothing: it receives one decoded picture, returns the result and forgets
@@ -58,11 +59,51 @@ def create_worker_app(runner, token):
         except Exception as err:  # noqa: BLE001  a missing model or an unreadable picture, reported to memento
             raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
 
-    @app.post("/restore")
-    async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0", references: str = "0"):
-        """The picture as the body (PNG), or with references a zip made by References.pack (ADR 0016)."""
+    @app.post("/embed")
+    async def embed(request: Request):
+        """CLIP embeddings of a zip of pictures (photo analysis, ADR 0012). Kept nowhere."""
+        from ..vision.wire import pack_vectors, unpack_pictures
+
+        body = await request.body()
+        if not body or len(body) > MAX_BODY:
+            raise HTTPException(400 if not body else 413, "send the pictures as one zip")
         try:
-            opts = Options.from_params(model, scale, faces, references)
+            blobs = unpack_pictures(body)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        try:
+            from starlette.concurrency import run_in_threadpool
+            vecs, errors = await run_in_threadpool(runner.embed, blobs)
+        except Exception as err:  # noqa: BLE001  a missing model, reported to memento
+            raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
+        return pack_vectors(vecs, errors=errors)
+
+    @app.post("/embed-text")
+    async def embed_text(request: Request):
+        """CLIP embeddings of the labels' prompts: {"prompts": [...]}."""
+        from ..vision.wire import pack_vectors
+
+        try:
+            prompts = (await request.json())["prompts"]
+            if not (isinstance(prompts, list) and prompts and len(prompts) <= 1000
+                    and all(isinstance(p, str) and len(p) <= 300 for p in prompts)):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            raise HTTPException(400, 'send {"prompts": [up to 1000 short strings]}')
+        try:
+            from starlette.concurrency import run_in_threadpool
+            vecs = await run_in_threadpool(runner.embed_text, prompts)
+        except Exception as err:  # noqa: BLE001
+            raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
+        return pack_vectors(vecs)
+
+    @app.post("/restore")
+    async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0", references: str = "0",
+                      deblur: str = "", deblur_passes: int = 1):
+        """The picture as the body (PNG), or with references a zip made by References.pack (ADR 0016); deblur: a
+        motion-deblur model run first (ADR 0018)."""
+        try:
+            opts = Options.from_params(model, scale, faces, references, deblur, deblur_passes)
         except OptionsError as err:
             raise HTTPException(400, str(err))
         size = int(request.headers.get("content-length") or 0)

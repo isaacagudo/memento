@@ -68,6 +68,14 @@ def test_tiled_upscale_matches_the_whole_picture():
     ({"model": "general-x4v3", "scale": 3}, False),
     ({"model": "codeformer", "scale": 1}, False),    # not a super-resolution model
     ({"model": "nope", "scale": 2}, False),
+    ({"model": None, "scale": 1, "deblur": "nafnet-reds"}, True),               # motion deblur alone (ADR 0018)
+    ({"model": "general-x4v3", "scale": 2, "faces": True, "deblur": "nafnet-gopro"}, True),
+    ({"model": None, "scale": 2, "deblur": "nafnet-reds"}, False),
+    ({"model": "general-x4v3", "scale": 2, "deblur": "general-x4v3"}, False),  # not a deblur model
+    ({"model": "nafnet-reds", "scale": 1}, False),                              # not a super-resolution model
+    ({"model": None, "scale": 1, "deblur": "nafnet-reds", "deblur_passes": 3}, True),
+    ({"model": None, "scale": 1, "deblur": "nafnet-reds", "deblur_passes": 4}, False),
+    ({"model": "general-x4v3", "scale": 2, "deblur_passes": 2}, False),         # passes without deblur
 ])
 def test_options(kw, ok):
     if ok:
@@ -78,8 +86,15 @@ def test_options(kw, ok):
 
 
 def test_options_round_trip():
-    o = Options("swinir-l", 4, True)
-    assert Options.from_params(**o.to_params()) == o
+    for o in (Options("swinir-l", 4, True), Options(None, 1, False, deblur="nafnet-reds"),
+              Options("general-x4v3", 2, True, deblur="nafnet-gopro"),
+              Options(None, 1, deblur="nafnet-reds", deblur_passes=2)):
+        assert Options.from_params(**o.to_params()) == o
+    assert engine.describe_options(Options(None, 1, deblur="nafnet-reds")) == "nafnet-reds only"
+    assert engine.describe_options(Options("general-x4v3", 2, True, deblur="nafnet-reds")) == \
+        "nafnet-reds + general-x4v3 x2 + faces"
+    assert engine.describe_options(Options(None, 1, deblur="nafnet-reds", deblur_passes=2)) == \
+        "nafnet-reds x2 passes only"
 
 
 def test_size_limits():
@@ -87,6 +102,9 @@ def test_size_limits():
     with pytest.raises(OptionsError):
         engine.check_size(4000, 3000, Options("general-x4v3", 4))
     engine.check_size(4000, 3000, Options(None, 1, True))    # faces only: large pictures are fine
+    engine.check_size(4000, 3000, Options(None, 1, deblur="nafnet-reds"))
+    with pytest.raises(OptionsError, match="motion deblur"):
+        engine.check_size(6000, 4000, Options(None, 1, deblur="nafnet-reds"))
 
 
 # ---- model files ----
@@ -109,7 +127,8 @@ def test_model_files_are_checked(tmp_path, monkeypatch):
 
 
 def _tiny_sr_model(path, tile=32, scale=4):
-    """A real ONNX super-resolution model: nearest-neighbour x4 on a fixed tile."""
+    """A real ONNX super-resolution model: nearest-neighbour x4 on a fixed tile (scale 1: the same picture, a
+    stand-in for a motion-deblur model)."""
     onnx = pytest.importorskip("onnx")
     from onnx import TensorProto, helper
 
@@ -142,6 +161,81 @@ def test_local_runner_with_a_real_onnx_model(tmp_path, monkeypatch):
     tiny = Image.new("RGB", (20, 12), (0, 200, 0))                          # smaller than one tile
     data, _ = runner.run(engine.encode_png(tiny), Options("general-x4v3", 4))
     assert Image.open(io.BytesIO(data)).size == (80, 48)
+
+
+def _install(monkeypatch, folder, model_id, **kw):
+    """Write a tiny model in place of model_id and record its checksum."""
+    info = models.MODELS[model_id]
+    path = folder / info.file
+    _tiny_sr_model(path, **kw)
+    monkeypatch.setitem(models.MODELS, model_id, models.ModelInfo(**dict(info.__dict__,
+                                                                         sha256=models.sha256_file(path))))
+
+
+def test_local_runner_deblurs_first_and_reuses_it(tmp_path, monkeypatch):
+    pytest.importorskip("onnxruntime")
+    _install(monkeypatch, tmp_path, "nafnet-reds", tile=48, scale=1)
+    _install(monkeypatch, tmp_path, "general-x4v3")
+    restorer = engine.Restorer(models.ModelDir(tmp_path), engine.Backend("cpu", threads=1))
+    runner = engine.LocalRunner(restorer)
+    im = Image.new("RGB", (130, 70), (200, 30, 30))
+    im.paste((20, 40, 220), (40, 10, 90, 60))
+    png = engine.encode_png(im)
+    data, out = runner.run(png, Options(None, 1, deblur="nafnet-reds"))
+    res = Image.open(io.BytesIO(data))
+    assert res.size == (130, 70) and out["options"]["deblur"] == "nafnet-reds"
+    assert abs(res.getpixel((65, 35))[2] - 220) < 12
+
+    calls = []
+    real = engine.Upscaler.__call__
+    monkeypatch.setattr(engine.Upscaler, "__call__", lambda self, rgb, progress=None: calls.append(self.stage) or
+                        real(self, rgb, progress))
+    data, _ = runner.run(png, Options("general-x4v3", 2, deblur="nafnet-reds"))
+    assert Image.open(io.BytesIO(data)).size == (260, 140)
+    assert calls == ["enlarging"]                          # the deblurred picture of the first run was reused
+    other = im.copy()
+    other.paste((0, 200, 0), (0, 0, 10, 10))
+    runner.run(engine.encode_png(other), Options("general-x4v3", 2, deblur="nafnet-reds"))
+    assert calls[1:] == ["removing motion blur", "enlarging"]
+    # passes: each one is kept, so asking for more runs only the missing ones
+    del calls[:]
+    data, out = runner.run(png, Options(None, 1, deblur="nafnet-reds", deblur_passes=3))
+    assert calls == ["removing motion blur (pass 2 of 3)", "removing motion blur (pass 3 of 3)"]
+    assert out["options"]["deblur_passes"] == 3 and Image.open(io.BytesIO(data)).size == (130, 70)
+    del calls[:]
+    runner.run(png, Options(None, 1, deblur="nafnet-reds", deblur_passes=2))
+    assert calls == []
+
+
+def test_older_worker_without_deblur_is_refused(monkeypatch):
+    class Old(FakeRunner):
+        def run(self, png, opts):      # answers without the options, as workers before ADR 0018 did
+            return super().run(png, opts)
+
+    class New(FakeRunner):
+        def run(self, png, opts):
+            data, info = super().run(png, opts)
+            return data, dict(info, options={"deblur": opts.deblur})
+
+    for runner, ok in ((Old(), False), (New(), True)):
+        app = create_worker_app(runner, WORKER_TOKEN)
+        client = engine.WorkerClient("http://worker", WORKER_TOKEN)
+
+        def request(path, data=None, params=None, timeout=None, content_type=None, app=app):
+            with TestClient(app) as tc:
+                r = tc.post(path, params=params, content=data, headers={
+                    "Authorization": "Bearer " + WORKER_TOKEN, "Content-Type": content_type or "image/png"})
+            assert r.status_code == 200, r.text
+            return r.content, r.headers
+        monkeypatch.setattr(client, "_request", request)
+        png = engine.encode_png(Image.new("RGB", (10, 8)))
+        if ok:
+            client.run(png, Options(None, 1, deblur="nafnet-reds"))
+            assert runner.calls[-1].deblur == "nafnet-reds"
+        else:
+            with pytest.raises(engine.WorkerError, match="motion deblur"):
+                client.run(png, Options(None, 1, deblur="nafnet-reds"))
+            client.run(png, Options("general-x4v3", 2))     # without deblur it still works
 
 
 # ---- the worker ----
@@ -246,6 +340,21 @@ def test_restore_runs_from_the_viewer(inventory, restore_client):
     _wait(c, h, 2)
     assert c.get("/api/restore").json()["seconds_per_megapixel"]["general-x4v3"] == pytest.approx(0.01 / 0.48)
 
+    # motion deblur first (ADR 0018): kept on the run, sent to the runner, timed on its own
+    r = c.post("/api/assets/%s/restorations" % h, json={"model": None, "scale": 1, "deblur": "nafnet-reds"})
+    assert r.status_code == 201 and r.json()["deblur"] == "nafnet-reds"
+    assert _wait(c, h, 3)[-1]["status"] == "done"
+    assert runner.calls[-1] == Options(None, 1, deblur="nafnet-reds")
+    speeds = c.get("/api/restore").json()["seconds_per_megapixel"]
+    assert speeds["nafnet-reds"] == pytest.approx(0.01 / 0.48) and "general-x4v3" in speeds
+    c.post("/api/assets/%s/restorations" % h, json={"model": "general-x4v3", "scale": 2, "deblur": "nafnet-reds",
+                                                     "deblur_passes": 2})
+    last = _wait(c, h, 4)[-1]
+    assert (last["deblur"], last["deblur_passes"]) == ("nafnet-reds", 2)
+    assert runner.calls[-1] == Options("general-x4v3", 2, deblur="nafnet-reds", deblur_passes=2)
+    assert c.get("/api/restore").json()["seconds_per_megapixel"]["nafnet-reds"] == pytest.approx(0.01 / 0.48)
+    assert c.post("/api/assets/%s/restorations" % h, json={"model": None, "scale": 1, "deblur": "nope"}).status_code == 400
+
     # a picture found only inside a zip is streamed out of it
     hz = blake(files["zipped"])
     c.post("/api/assets/%s/restorations" % hz, json={"model": "swinir-l", "scale": 4})
@@ -254,7 +363,7 @@ def test_restore_runs_from_the_viewer(inventory, restore_client):
     assert c.delete("/api/restorations/%d" % job["id"]).json() == {"deleted": job["id"]}
     assert c.get("/api/restorations/%d/image" % job["id"]).status_code == 404
     left = [i["id"] for i in c.get("/api/assets/%s/restorations" % h).json()["items"]]
-    assert len(left) == 1 and job["id"] not in left
+    assert len(left) == 3 and job["id"] not in left
     assert snapshot(tree) == before                         # the backups were only read
 
 

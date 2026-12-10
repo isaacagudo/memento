@@ -17,14 +17,18 @@ from dataclasses import dataclass
 # Zoo. MEMENTO_MODELS_URL (a folder URL, http(s) or file) replaces every source, for a mirror.
 RELEASE = "https://github.com/isaacagudo/memento/releases/download/models-v1/"
 OPENCV_ZOO = "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/"
+# CLIP ViT-B/32 (OpenAI weights, MIT) as exported to ONNX by the Immich project (ADR 0012, ADR 0019).
+IMMICH_CLIP = "https://huggingface.co/immich-app/ViT-B-32__openai/resolve/main/"
 
 
 @dataclass(frozen=True)
 class ModelInfo:
     id: str
-    kind: str          # "sr" (super-resolution), "face" (face restoration), "face-refs" (face restoration with
-                       # references of the same person) and its "refs-dict", "detector" or "recognizer"
-    file: str
+    kind: str          # "deblur" (motion deblur, same size), "sr" (super-resolution), "face" (face restoration),
+                       # "face-refs" (face restoration with
+                       # references of the same person) and its "refs-dict", "detector" or "recognizer";
+                       # "clip", "clip-text", "clip-tokenizer" (photo analysis, ADR 0012)
+    file: str          # path inside the models folder
     sha256: str
     label: str
     licence: str
@@ -76,10 +80,32 @@ MODELS = {m.id: m for m in (
               "45dc2c824b6f2cb47cd80536eb2e2d3de6d9e8a6a5577847cd52c2d962eecef3",
               "DMDNet reference reader", "CC BY-NC-SA 4.0 (non-commercial use only)",
               note="turns each reference into what DMDNet copies from", size=44946927, recommended=False),
+    ModelInfo("nafnet-reds", "deblur", "NAFNet-REDS-width64_384.onnx",
+              "6c49fc3b3f06b51879c9fd462d534bb9988c879dd2a29ab3635080f2d22018aa",
+              "NAFNet REDS", "MIT", 1, "removes motion blur; trained with JPEG artefacts, safest on old photos",
+              size=136776389, recommended=False),
+    ModelInfo("nafnet-gopro", "deblur", "NAFNet-GoPro-width64_384.onnx",
+              "43d83898bfa2444bb1ec80febee4edd1060fc1cf2e57242ab32101e03e137192",
+              "NAFNet GoPro", "MIT", 1, "removes motion blur; sharper on clean photos, can sharpen JPEG blocks",
+              size=136776389, recommended=False),
+    ModelInfo("clip-b32", "clip", "ViT-B-32__openai/visual/model.onnx",
+              "33a3df41ceef21acdf371af00f6dd0456ec1f9eba24d03a7720f9c3734e40859",
+              "CLIP ViT-B/32 image encoder", "MIT", note="scores photos: blurry, weak, what they show (ADR 0019)",
+              size=351_500_000, url=IMMICH_CLIP + "visual/model.onnx", recommended=False,
+              needs=("clip-b32-text", "clip-b32-tokenizer")),
+    ModelInfo("clip-b32-text", "clip-text", "ViT-B-32__openai/textual/model.onnx",
+              "b80cf0af751533a6712d92247f0ddc0c95208748bc59a1a27f33e67be6864e3b",
+              "CLIP ViT-B/32 text encoder", "MIT", note="reads the labels' prompts once",
+              size=254_000_000, url=IMMICH_CLIP + "textual/model.onnx", recommended=False),
+    ModelInfo("clip-b32-tokenizer", "clip-tokenizer", "ViT-B-32__openai/textual/tokenizer.json",
+              "6d9109cc838977f3ca94a379eec36aecc7c807e1785cd729660ca2fc0171fb35", "CLIP tokenizer", "MIT", note="splits the prompts into tokens",
+              size=3_640_000, url=IMMICH_CLIP + "textual/tokenizer.json", recommended=False),
 )}
 
 FACE_MODEL, DETECTOR, RECOGNIZER = "codeformer", "yunet", "sface"
+DEBLUR_MODEL = "nafnet-reds"      # the default motion-deblur model (ADR 0018)
 REF_MODEL, REF_DICT = "dmdnet", "dmdnet-dict"
+CLIP_VISUAL, CLIP_TEXT, CLIP_TOKENIZER = "clip-b32", "clip-b32-text", "clip-b32-tokenizer"
 
 
 class ModelError(Exception):
@@ -138,4 +164,4 @@ def sha256_file(path):
 def describe():
     """Public description of the models, for the API."""
     return [{"id": m.id, "kind": m.kind, "label": m.label, "licence": m.licence, "scale": m.scale, "note": m.note}
-            for m in MODELS.values() if m.kind in ("sr", "face", "face-refs")]
+            for m in MODELS.values() if m.kind in ("deblur", "sr", "face", "face-refs")]

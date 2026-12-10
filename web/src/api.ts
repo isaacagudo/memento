@@ -38,6 +38,7 @@ export interface Summary {
   root: string | null;
   version: string;
   exiftool: string | null;
+  vision: VisionSummary;
 }
 
 export type Queue =
@@ -48,7 +49,29 @@ export type Queue =
   | "no_location"
   | "unreadable"
   | "near_duplicates"
-  | "restored";
+  | "restored"
+  | WeakFlag;
+
+// Weak photos found by photo analysis with CLIP (ADR 0012, ADR 0019).
+export type WeakFlag = "blurry" | "bad_quality" | "dim_indoors";
+
+export interface VisionSummary {
+  analyzed: number;
+  failed: number;
+  model: string | null;
+  threshold: number;
+}
+
+export interface VisionInfo {
+  analyzed: boolean;
+  error: string | null;
+  scores: Record<WeakFlag | "motion", number>; // 0-1; motion: share of camera shake against missed focus
+  flags: WeakFlag[]; // over the threshold, or marked yes by the user (a "no" mark wins)
+  marks: Partial<Record<WeakFlag, boolean>>;
+  threshold: number;
+  subject: { label: string; score: number } | null;
+  suggest_deblur: boolean; // the Restore panel ticks "Correct motion blur first"
+}
 
 export interface Days {
   days: [string, number, number][]; // day, count, suspicious
@@ -79,6 +102,7 @@ export interface AssetDetail {
   rotation: number;
   instances: Instance[];
   duplicates: Membership;
+  vision: VisionInfo | null; // null: not analysed
   prev: string | null;
   next: string | null;
 }
@@ -154,7 +178,7 @@ export interface RawTags {
 
 export interface RestoreModel {
   id: string;
-  kind: "sr" | "face" | "face-refs";
+  kind: "deblur" | "sr" | "face" | "face-refs";
   label: string;
   licence: string;
   scale: number;
@@ -170,6 +194,8 @@ export interface RestoreStatus {
   provider?: string;
   models: RestoreModel[];
   max_megapixels: number;
+  max_deblur_megapixels?: number; // motion deblur works on the original size (ADR 0018)
+  max_deblur_passes?: number;
 }
 
 export interface RestoreJob {
@@ -190,6 +216,8 @@ export interface RestoreJob {
   rotation: number; // quarter turns the original was given before the run (ADR 0014)
   refs: Record<string, number[]> | null; // faces restored with references: face id -> reference face ids (ADR 0016)
   references: boolean;
+  deblur: string | null; // motion-deblur model run first (ADR 0018)
+  deblur_passes: number | null; // times it ran, each on the previous result
   progress?: RestoreProgress | null; // while running
   note?: string; // queued: why it has not started
 }
@@ -362,11 +390,19 @@ export const api = {
   restoreStatus: () => get<RestoreStatus>("/api/restore"),
   restoreOverview: () => get<RestoreOverview>("/api/restorations"),
   restorations: (h: string) => get<{ items: RestoreJob[] }>(`/api/assets/${h}/restorations`).then((r) => r.items),
-  restore: (h: string, model: string | null, scale: number, faces: boolean, references = false) =>
+  restore: (
+    h: string,
+    model: string | null,
+    scale: number,
+    faces: boolean,
+    references = false,
+    deblur: string | null = null,
+    deblur_passes = 1,
+  ) =>
     get<RestoreJob>(`/api/assets/${h}/restorations`, undefined, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model, scale, faces, references }),
+      body: JSON.stringify({ model, scale, faces, references, deblur, deblur_passes }),
     }),
   faces: (h: string) => get<PhotoFaces>(`/api/assets/${h}/faces`),
   scanFaces: (h: string, force = false) =>
@@ -400,6 +436,12 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ turns }),
     }).then((r) => r.rotation),
+  markVision: (h: string, flag: WeakFlag, value: boolean | null) =>
+    get<{ vision: VisionInfo }>(`/api/assets/${h}/vision/${flag}`, undefined, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ value }),
+    }).then((r) => r.vision),
   stopRestoration: (id: number) =>
     get<{ progress: RestoreProgress }>(`/api/restorations/${id}/stop`, undefined, { method: "POST" }),
   deleteRestoration: (id: number) => get<{ deleted: number }>(`/api/restorations/${id}`, undefined, { method: "DELETE" }),

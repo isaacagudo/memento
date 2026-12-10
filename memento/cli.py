@@ -7,6 +7,7 @@
   memento serve --worker http://192.168.64.1:8766   # restoration on a model worker (ADR 0013)
   memento models get                         # choose and download the restoration models (~/memento-models)
   memento worker --listen 192.168.64.1 --provider coreml   # serve them to memento on another machine
+  memento analyze --worker http://192.168.64.1:8766   # CLIP scores: blurry and weak photos (ADR 0012, 0019)
 """
 
 import argparse
@@ -25,6 +26,7 @@ DEFAULT_WORKER_PORT = 8766
 DEFAULT_TOKEN_FILE = "~/.config/memento/worker-token"
 DEFAULT_MODELS = "~/memento-models"
 RESTORE_EXTRA = "pip install 'memento-photos[restore]'"
+VISION_EXTRA = "pip install 'memento-photos[vision]'"
 
 
 def _inside(path, root):
@@ -259,14 +261,7 @@ def _restore_runner(args):
     """(runner, None) for restoration on a worker or in this process, or (None, why it is off)."""
     from .restore import engine
     if args.worker:
-        path = os.path.expanduser(args.worker_token_file)
-        try:
-            with open(path) as f:
-                token = f.read().strip()
-        except OSError:
-            sys.exit("No worker token at %s: copy the file that 'memento worker' created on the other machine, "
-                     "or give its path with --worker-token-file." % path)
-        return engine.WorkerClient(args.worker, token), None
+        return _worker_client(args.worker, args.worker_token_file), None
     if args.models:
         missing = _missing_restore_modules()
         if missing:
@@ -350,6 +345,9 @@ def cmd_worker(args):
                                                        for k, v in present.items())))
     print("Token: %s%s. Copy this file to the machine that runs memento serve."
           % (os.path.expanduser(args.token_file), " (new)" if created else ""))
+    import importlib.util
+    if present.get("clip-b32") and importlib.util.find_spec("tokenizers") is None:
+        print("Photo analysis: the CLIP text side needs 'tokenizers' (%s)." % VISION_EXTRA)
     if args.listen in ("0.0.0.0", "::"):
         print("Warning: listening on every interface. Prefer the private address the other machine uses.")
     print("Ctrl+C stops the run in progress and quits; press it twice to quit at once.")
@@ -363,6 +361,73 @@ def cmd_worker(args):
 
     Server(uvicorn.Config(create_worker_app(runner, token), host=args.listen, port=args.port,
                           log_level="warning")).run()
+
+
+def _worker_client(url, token_file):
+    from .restore import engine
+    path = os.path.expanduser(token_file)
+    try:
+        with open(path) as f:
+            token = f.read().strip()
+    except OSError:
+        sys.exit("No worker token at %s: copy the file that 'memento worker' created on the other machine, "
+                 "or give its path with --worker-token-file." % path)
+    return engine.WorkerClient(url, token)
+
+
+def cmd_analyze(args):
+    """CLIP embeddings and scores of every photo (ADR 0012, ADR 0019); prints numbers only."""
+    _logging(args)
+    db_path = os.path.abspath(args.db)
+    try:
+        con = mdb.connect(db_path)
+    except mdb.InventoryError as err:
+        sys.exit(str(err))
+    from .engines import catalog, vision
+    catalog.refresh(con, log=print)
+    from .restore import engine
+    if args.worker:
+        runner = _worker_client(args.worker, args.worker_token_file)
+        reason = runner.ready()
+        if reason:
+            sys.exit(reason)
+    else:
+        import importlib.util
+        missing = [m for m in ("onnxruntime", "tokenizers") if importlib.util.find_spec(m) is None]
+        if missing:
+            sys.exit("Photo analysis here needs %s (%s), or a worker: --worker URL." % (", ".join(missing),
+                                                                                     VISION_EXTRA))
+        from .restore.models import CLIP_VISUAL, ModelDir, ModelError
+        models = ModelDir(args.models)
+        try:
+            models.path(CLIP_VISUAL)
+        except ModelError as err:
+            sys.exit("%s\nGet the CLIP files with: memento models get clip-b32 --dir %s" % (err, args.models))
+        runner = engine.LocalRunner(engine.Restorer(models, engine.Backend(args.provider, args.threads)))
+    print("Photo analysis on %s" % runner.where)
+    try:
+        stats = vision.analyze(con, runner, batch=args.batch, limit=args.limit, everything=args.all,
+                               retry=args.retry, rescore_all=args.rescore)
+    except Exception as err:  # noqa: BLE001  model or worker: a clear message, no traceback
+        if args.log_level == "debug":
+            raise
+        sys.exit("Photo analysis stopped: %s: %s" % (type(err).__name__, err))
+    s = vision.summary(con)
+    print("Analysed now: %d (%d thumbnails unreadable) in %.0f s. In all: %d photos analysed, %d unreadable."
+          % (stats["done"], stats["failed"], stats["seconds"], s["analyzed"], s["failed"]))
+    print("Scores %s." % ("computed again for %d photos" % stats["scored"] if stats["scored"] is not None
+                          else "already up to date"))
+    c = vision.counts(con)
+    print("Weak photos (score >= 0.70 | 0.80 | 0.90; in the queue at %.2f with your marks; marked yes / no):"
+          % s["threshold"])
+    for flag in vision.FLAG_LABELS:
+        r = c[flag]
+        print("  %-12s %6d | %6d | %6d   queue %6d   marks %d / %d" % (
+            flag, r["0.70"], r["0.80"], r["0.90"], r["queue"], r["marked_yes"], r["marked_no"]))
+    kinds = c["blurry_by_kind"]
+    print("Blurry photos by kind of blur: camera shake %d, focus %d" % (kinds.get("camera shake", 0),
+                                                                        kinds.get("focus", 0)))
+    con.close()
 
 
 def _add_restore_args(p, local=True):
@@ -420,6 +485,21 @@ def main(argv=None):
     p.add_argument("--all", action="store_true", help="get every model")
     p.add_argument("--yes", action="store_true", help="get the recommended models without asking")
     p.set_defaults(func=cmd_models)
+
+    p = sub.add_parser("analyze", help="score every photo with CLIP: blurry, weak, what it shows (numbers only)")
+    p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
+    p.add_argument("--worker", metavar="URL", help="run CLIP on a model worker, e.g. http://192.168.64.1:8766")
+    p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
+                   help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)
+    p.add_argument("--models", metavar="FOLDER", default=DEFAULT_MODELS,
+                   help="without --worker: folder with the CLIP files (default: %s)" % DEFAULT_MODELS)
+    p.add_argument("--batch", type=int, default=64, help="thumbnails per request (default: 64)")
+    p.add_argument("--limit", type=int, default=0, help="analyse at most this many new photos (a trial run)")
+    p.add_argument("--all", action="store_true", help="also non-personal pictures (icons, wallpapers…)")
+    p.add_argument("--retry", action="store_true", help="try again the thumbnails that could not be read")
+    p.add_argument("--rescore", action="store_true", help="compute every score again")
+    _add_restore_args(p, local=False)
+    p.set_defaults(func=cmd_analyze)
 
     p = sub.add_parser("duplicates", help="near-duplicate counts (numbers only, no paths), for tuning")
     p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")

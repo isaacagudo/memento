@@ -16,9 +16,11 @@ import {
   RestoreJob,
   RestoreModel,
   thumbUrl,
+  VisionInfo,
+  WeakFlag,
 } from "./api";
 import { FaceOverlay, FacesPanel, RefPicker, useFaces } from "./Faces";
-import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, timestamp } from "./format";
+import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, timestamp, WEAK_LABELS } from "./format";
 import { Compare, jobLabel, RestorePanel, Side } from "./Restore";
 
 interface Props {
@@ -28,6 +30,7 @@ interface Props {
   onGo: (hash: string) => void;
   onCompare: (hash: string) => void;
   onPatch: (hash: string, patch: Partial<Item>) => void; // the timeline shows a rotation or restoration at once
+  onChanged?: () => void; // a weak-photo mark changed the queues' counts
   picking: Picking | null; // choosing references for a face (kept while moving between photos)
   onPicking: (p: Picking | null) => void;
 }
@@ -40,7 +43,7 @@ function storedBoxes() {
   }
 }
 
-export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, picking, onPicking }: Props) {
+export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, onChanged, picking, onPicking }: Props) {
   const [a, setA] = useState<AssetDetail | null>(null);
   const [error, setError] = useState("");
   const [showBoxes, setShowBoxes] = useState(storedBoxes);
@@ -176,6 +179,15 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, picki
                 (e) => setError(String(e)),
               )
             }
+            onMark={(flag, value) =>
+              api.markVision(hash, flag, value).then(
+                (v) => {
+                  setA((d) => (d && d.media.hash === hash ? { ...d, vision: v } : d));
+                  onChanged?.();
+                },
+                (e) => setError(String(e)),
+              )
+            }
             onCount={count}
             refFaces={(faces.data?.faces ?? []).filter((f) => f.refs.length > 0).length}
             selected={cmp?.job ?? null}
@@ -204,6 +216,7 @@ interface DetailsProps {
   facesPanel: ReactNode;
   onCompare: (hash: string) => void;
   onRotate: (turns: number) => void;
+  onMark: (flag: WeakFlag, value: boolean | null) => void;
   onCount: (done: number) => void;
   refFaces: number;
   selected: RestoreJob | null;
@@ -212,7 +225,55 @@ interface DetailsProps {
 
 const TURNED = ["", "turned right", "upside down", "turned left"];
 
-function Details({ a, facesPanel, onCompare, onRotate, onCount, refFaces, selected, onSelect }: DetailsProps) {
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+
+// What photo analysis says about this photo (ADR 0019), and the user's answer for each weak-photo flag.
+function VisionNote({ v, onMark }: { v: VisionInfo; onMark: (flag: WeakFlag, value: boolean | null) => void }) {
+  if (!v.analyzed && !Object.keys(v.marks).length)
+    return <p className="muted small">Photo analysis could not read this thumbnail{v.error ? `: ${v.error}` : ""}.</p>;
+  const shown = (Object.keys(WEAK_LABELS) as WeakFlag[]).filter(
+    (f) => v.flags.includes(f) || f in v.marks || (v.scores[f] ?? 0) >= 0.5,
+  );
+  return (
+    <div className="vision">
+      <p className="muted small">
+        Photo analysis (CLIP){v.subject ? ` · looks like ${v.subject.label.replace(/_/g, " ")}` : ""}
+        {shown.length === 0 ? " · nothing weak found" : ""}
+      </p>
+      {shown.map((f) => {
+        const mark = v.marks[f];
+        const flagged = v.flags.includes(f);
+        return (
+          <div key={f} className={"weak" + (flagged ? " on" : "")}>
+            <span title={WEAK_LABELS[f][1]}>
+              {WEAK_LABELS[f][0]} {pct(v.scores[f] ?? 0)}
+              {f === "blurry" && (v.scores.blurry ?? 0) >= 0.5 && (
+                <span className="muted small">
+                  {" "}
+                  · {v.scores.motion >= 0.5 ? "looks like camera shake" : "looks like missed focus"} (
+                  {pct(v.scores.motion >= 0.5 ? v.scores.motion : 1 - v.scores.motion)})
+                </span>
+              )}
+            </span>
+            <span className="marks">
+              <button className={mark === true ? "on" : ""} onClick={() => onMark(f, mark === true ? null : true)}>
+                Yes
+              </button>
+              <button className={mark === false ? "on" : ""} onClick={() => onMark(f, mark === false ? null : false)}>
+                No
+              </button>
+            </span>
+          </div>
+        );
+      })}
+      {v.suggest_deblur && (
+        <p className="muted small">“Correct motion blur first” is ticked in Restore for this photo.</p>
+      )}
+    </div>
+  );
+}
+
+function Details({ a, facesPanel, onCompare, onRotate, onMark, onCount, refFaces, selected, onSelect }: DetailsProps) {
   const m = a.media;
   const flags: string[] = [];
   if (m.nonpersonal) flags.push(`Not personal (${String(m.nonpersonal_why ?? "").replace(/,/g, ", ")})`);
@@ -299,9 +360,11 @@ function Details({ a, facesPanel, onCompare, onRotate, onCount, refFaces, select
           )}
         </div>
       )}
+      {a.vision && <VisionNote v={a.vision} onMark={onMark} />}
       {facesPanel}
       {(m.kind === "image" || m.kind === "raw") && (
         <RestorePanel
+          suggestDeblur={!!a.vision?.suggest_deblur}
           hash={m.hash as string}
           width={((a.rotation % 2 ? m.height : m.width) as number) ?? null}
           height={((a.rotation % 2 ? m.width : m.height) as number) ?? null}

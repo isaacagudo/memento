@@ -20,11 +20,11 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
 from .. import db as mdb
-from ..engines import catalog, duplicates, preview, rotations, tags
+from ..engines import catalog, duplicates, preview, rotations, tags, vision
 from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
-from ..restore.engine import MAX_SR_MEGAPIXELS, Options, OptionsError
+from ..restore.engine import MAX_DEBLUR_MEGAPIXELS, MAX_DEBLUR_PASSES, MAX_SR_MEGAPIXELS, Options, OptionsError
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
 HASH_RE = re.compile(r"^[0-9a-f]{16,128}$")
@@ -111,6 +111,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         out = catalog.summary(store.con(), catalog.Filters(nonpersonal=nonpersonal))
         out["version"] = __version__
         out["exiftool"] = tags.status()
+        out["vision"] = vision.summary(store.con())
         return out
 
     @app.get("/api/days")
@@ -141,6 +142,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         if out is None:
             raise HTTPException(404, "unknown asset")
         out["duplicates"] = duplicates.membership(store.con(), h)
+        out["vision"] = vision.asset_info(store.con(), h)
         prev_h, next_h = catalog.neighbours(store.con(),
                                             filters(kind, camera, source, only, nonpersonal, hide_versions), h)
         out["prev"], out["next"] = prev_h, next_h
@@ -209,6 +211,22 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         if row[0] not in ("image", "raw"):
             raise HTTPException(400, "only photos can be rotated")
         return {"rotation": rotations.put(con, h, turns)}
+
+    @app.put("/api/assets/{h}/vision/{flag}")
+    def vision_mark(h: str, flag: str, value: Optional[bool] = Body(..., embed=True)):
+        """The user's answer for a weak-photo flag (blurry, bad_quality, dim_indoors): true, false, or null to go
+        back to the CLIP score (ADR 0019). Stored in memento.db."""
+        check_hash(h)
+        con = store.con()
+        row = con.execute("SELECT kind FROM inv.media WHERE hash = ?", (h,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "unknown asset")
+        if row[0] not in ("image", "raw"):
+            raise HTTPException(400, "only photos are analysed")
+        try:
+            return {"vision": vision.mark(con, h, flag, value)}
+        except ValueError as err:
+            raise HTTPException(400, str(err))
 
     @app.get("/api/assets/{h}/original")
     def original(h: str):
@@ -305,6 +323,8 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
             present = dict(present, **{restore_models.REF_MODEL: False})     # and references their reader too
         out["models"] = [dict(m, available=bool(present.get(m["id"]))) for m in restore_models.describe()]
         out["max_megapixels"] = MAX_SR_MEGAPIXELS
+        out["max_deblur_megapixels"] = MAX_DEBLUR_MEGAPIXELS
+        out["max_deblur_passes"] = MAX_DEBLUR_PASSES
         out["seconds_per_megapixel"] = restorations.speeds(store.con())
         return out
 
@@ -316,12 +336,15 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
 
     @app.post("/api/assets/{h}/restorations", status_code=201)
     def restoration_new(h: str, model: Optional[str] = Body(None), scale: int = Body(2), faces: bool = Body(False),
-                        references: bool = Body(False)):
-        """Queue a restoration run: a super-resolution model, the final scale (1, 2, 4) and/or face restoration;
-        references: faces with references chosen are restored with them (ADR 0016)."""
+                        references: bool = Body(False), deblur: Optional[str] = Body(None),
+                        deblur_passes: int = Body(1)):
+        """Queue a restoration run: motion deblur first (ADR 0018), a super-resolution model, the final scale
+        (1, 2, 4) and/or face restoration; references: faces with references chosen are restored with them
+        (ADR 0016)."""
         check_hash(h)
         try:
-            return restorations.submit(store.con(), h, Options(model or None, scale, faces, references))
+            return restorations.submit(store.con(), h, Options(model or None, scale, faces, references,
+                                                               deblur or None, deblur_passes))
         except OptionsError as err:
             raise HTTPException(400, str(err))
         except LookupError as err:

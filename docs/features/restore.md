@@ -1,14 +1,17 @@
 # Photo restoration
 
-Milestone: M7 (optional extra, independent of M2–M6). Decision: [ADR 0013](../adr/0013-on-demand-restoration-on-the-model-worker.md).
+Milestone: M7 (optional extra, independent of M2–M6). Decisions: [ADR 0013](../adr/0013-on-demand-restoration-on-the-model-worker.md),
+[ADR 0018](../adr/0018-motion-deblur-before-enlarging.md) (motion deblur), [ADR 0019](../adr/0019-weak-photo-flags-from-clip-scores.md)
+(deblur ticked for blurry photos).
 
 Old, small and noisy photos can be enlarged and their faces restored with local models, one photo at a time, from
-the viewer. Each result is a new picture kept by memento; the original is never changed.
+the viewer; photos shaken during a long exposure can have the smear removed first. Each result is a new picture kept by memento; the original is never changed.
 
 ## What the user gets
 
-- A **Restore** panel in the viewer of every photo: a super-resolution model, the final size (same, x2 or x4,
-  showing the pixels), and "restore faces", optionally "with the references you chose" for the faces that have
+- A **Restore** panel in the viewer of every photo: "correct motion blur first" (off by default, with the model:
+  NAFNet REDS or GoPro, and 1 to 3 passes), a super-resolution model or "no enlarging", the final size (same, x2 or x4, showing the
+  pixels), and "restore faces", optionally "with the references you chose" for the faces that have
   them ([faces.md](faces.md), [ADR 0016](../adr/0016-faces-restored-with-their-references.md)).
 - The list of runs of that photo: model, size, time, faces found, where it ran, or the error. While a run is in
   progress it shows its stage, tiles done, seconds and an estimate of the time left, and a **Stop** button; a queued
@@ -28,6 +31,8 @@ the viewer. Each result is a new picture kept by memento; the original is never 
 
 | Id | Model | Use | Licence |
 | --- | --- | --- | --- |
+| `nafnet-reds` | NAFNet width 64, REDS | Default motion deblur: trained with JPEG artefacts, safest on old photos | MIT |
+| `nafnet-gopro` | NAFNet width 64, GoPro | Motion deblur: sharper on clean photos, can sharpen JPEG blocks | MIT |
 | `general-x4v3` | Real-ESRGAN general v3, denoise 0.5 | Default: fast, natural, mild noise removal | BSD-3-Clause |
 | `swinir-l` | SwinIR-L, real-world x4 GAN | Most detail; several times slower | Apache-2.0 |
 | `esrgan-x4plus` | Real-ESRGAN x4plus | Strong; painterly on noisy photos | BSD-3-Clause |
@@ -48,18 +53,27 @@ Files (in the models folder), each checked by SHA-256 before first use:
 | `face_recognition_sface_2021dec.onnx` (37 MB) | `0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79` |
 | `DMDNet_restore_512.onnx` (335 MB) | `ab358d0b9196bf3674c64ddfe12522b691c6b7ff80459d8b83cb524b31de0271` |
 | `DMDNet_references_512.onnx` (45 MB) | `45dc2c824b6f2cb47cd80536eb2e2d3de6d9e8a6a5577847cd52c2d962eecef3` |
+| `NAFNet-REDS-width64_384.onnx` (137 MB) | `6c49fc3b3f06b51879c9fd462d534bb9988c879dd2a29ab3635080f2d22018aa` |
+| `NAFNet-GoPro-width64_384.onnx` (137 MB) | `43d83898bfa2444bb1ec80febee4edd1060fc1cf2e57242ab32101e03e137192` |
 
-`scripts/export_restore_models.py` rebuilds the six converted files from the official weights (PyTorch needed
-once, only for the conversion) and copies YuNet and SFace from OpenCV Zoo. A missing file only hides its model.
+`scripts/export_restore_models.py` rebuilds the converted files from the official weights (PyTorch needed
+once, only for the conversion) and copies YuNet and SFace from OpenCV Zoo. NAFNet's weights are on Google Drive
+only: download its two `.pth` files by hand and pass their folder with `--nafnet`. A missing file only hides its model.
+
+The "Correct motion blur first" tick is off by default, and on for a photo that photo analysis flags blurry (or
+that the user marked blurry): see [vision.md](vision.md).
 
 ## How it works
 
-1. The viewer posts `{model, scale, faces, references}`; memento records a queued run in `res_jobs`, with the
-   references chosen at that moment when `references` is on.
+1. The viewer posts `{model, scale, faces, references, deblur, deblur_passes}`; memento records a queued run in `res_jobs`, with
+   the references chosen at that moment when `references` is on.
 2. One background thread takes runs in order. It reads a copy of the picture (a file on disk, or an archive member
    streamed in memory), decodes it upright (RAW files give their largest embedded JPEG) and sends it as PNG to the
    runner.
-3. The runner enlarges with the model tile by tile (tiles overlap by 32 px; each drops its outer half-overlap and
+3. With `deblur`, the runner first removes motion blur at the original size, tile by tile (384 px tiles, 64 px
+   overlap), `deblur_passes` times (each pass on the previous result), and keeps each pass in memory for the next
+   runs on the same picture (the latest 6). Then it
+   enlarges with the model tile by tile (tiles overlap by 32 px; each drops its outer half-overlap and
    blends the rest, so there are no seams), resizes to the chosen size (x4 then halve for x2, which also looks more
    natural), then restores faces: YuNet finds them, each is aligned to a 512 px crop, restored, and pasted back
    inside a soft oval that leaves hair and background alone. Faces under 24 px in the original are left alone.
@@ -67,7 +81,7 @@ once, only for the conversion) and copies YuNet and SFace from OpenCV Zoo. A mis
    ([faces.md](faces.md)).
 4. The result comes back as JPEG (quality 95) and is written to `<memento.db>.restored/<ab>/<hash>-<run>.jpg`.
 
-Limits: enlarging up to 2.5 MP input; faces only, up to 40 MP.
+Limits: enlarging up to 2.5 MP input; motion deblur up to 16 MP; faces only, up to 40 MP.
 
 **Stopping and waiting.** Stop is honoured between tiles and between faces, and interrupts the model call in progress
 (ONNX Runtime's `RunOptions.terminate`); the run ends as "stopped" and keeps no file. Loading a model cannot be
@@ -77,7 +91,7 @@ start when it is back; memento asks again every 10 s. A run cut short because th
 
 | Table (memento.db) | Holds |
 | --- | --- |
-| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation, refs)` | One row per run (`refs`: `{face: [references]}` when restored with references) |
+| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation, refs, deblur, deblur_passes)` | One row per run (`refs`: `{face: [references]}` when restored with references; `deblur`: the motion-deblur model, or NULL, and its passes) |
 
 ## Where the models run
 
@@ -94,12 +108,14 @@ prints every tile. Ctrl+C on the worker stops the run in progress and quits; a s
 
 CoreML compiles each model on first use (minutes for the large ones) and caches it in `~/.cache/memento/coreml`; if CoreML refuses a model, the CPU runs it. SwinIR-L always runs on the CPU: CoreML
 splits it into about 160 partitions, and a first run on an M1 Pro had not finished after 14 minutes, against about 7
-minutes per input megapixel on its CPU.
+minutes per input megapixel on its CPU. Both NAFNet models run whole on CoreML: 2–4 s per megapixel on an M1 Pro
+(about 15 s on 4 cloud CPU cores).
 
 Speed on 2–4 cloud CPU cores for a 640 × 480 photo: general v3 about 3 s, Real-ESRGAN x4plus about 60–75 s,
 SwinIR-L about 3 minutes, CodeFormer about 4 s per face. On an Apple M1 Pro with CoreML, Real-ESRGAN x4plus took
 about 20 s per input megapixel. The panel estimates the time of a run from the median seconds per input megapixel
-of the last runs of that model without faces (`seconds_per_megapixel` in `GET /api/restore`).
+of the last runs of that model without faces, plus those of the deblur model alone when the step is on
+(`seconds_per_megapixel` in `GET /api/restore`).
 
 ## Commands
 
@@ -113,7 +129,8 @@ memento serve --models ~/memento-models                                         
 
 `memento models get` lists the models with their size, licence and whether they are present, and asks which to
 download: numbers, `all`, or Enter for the recommended ones (general v3, CodeFormer, YuNet, SFace: about 420 MB).
-`memento models get swinir-l` names them (`dmdnet` brings `dmdnet-dict` with it); `--yes` takes the recommended
+`memento models get swinir-l` names them (`dmdnet` brings `dmdnet-dict` with it; `nafnet-reds` is the motion
+deblur); `--yes` takes the recommended
 ones without asking; `--dir` picks another folder than `~/memento-models`. Each file is written as `.part` and kept
 only if its SHA-256 matches. YuNet and SFace come from OpenCV Zoo; the models converted to ONNX come from the
 `models-v1` release of memento
@@ -128,12 +145,14 @@ Copy `~/.config/memento/worker-token` from the worker machine to the same path o
 `GET /api/restorations/<id>/image[?v=<created ms>][&download=true]` (cached by the browser only with `v`, because
 run ids start again in every memento.db), `DELETE /api/restorations/<id>` (cancels a queued run or
 deletes a finished one), `POST /api/restorations/<id>/stop`, and `only=restored` on the timeline lists. The worker:
-`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=&references=` with the PNG as the
-body, or with references a zip of the picture, the references and their points (409 when stopped), all with
+`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=&references=&deblur=&deblur_passes=` with the PNG
+as the body (the answer's `X-Memento-Info` echoes the options; memento refuses a deblurred run from a worker that
+does not), or with references a zip of the picture, the references and their points (409 when stopped), all with
 `Authorization: Bearer <token>`.
 
 ## Not in this feature
 
-- Deblurring of camera shake and JPEG artifact removal: the models tried did not help on real old photos.
+- Curved hand shake: none of the deblur models tried recovers it; JPEG artifact removal did not help either.
+- Restormer, which CoreML runs slowly.
 - Diffusion-based restoration (SUPIR and similar): far slower and invents more; to be tested separately.
 - Using a restored copy in the export: decided with the export (M3).
