@@ -131,6 +131,9 @@ class Installer:
         uv = shutil.which("uv")
         if uv:
             return [[uv, "pip", "install", "--python", self.python, "--reinstall-package", PACKAGE, spec]]
+        probe = subprocess.run([self.python, "-I", "-c", "import pip"], capture_output=True)
+        if probe.returncode != 0:     # a venv made by uv has no pip
+            raise UpdateError("neither uv nor pip is available to install the update; install uv (brew install uv)")
         return [[self.python, "-m", "pip", "install", "--force-reinstall", "--no-deps", spec],
                 [self.python, "-m", "pip", "install", spec]]     # then any new dependency
 
