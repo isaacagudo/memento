@@ -29,7 +29,9 @@ GROUPS = {
         "object": ["a photo of an object", "a close-up of a thing that is not a face", "a pattern or a texture"],
     },
     "cover": {
-        "clear": ["a face with the eyes clearly visible", "a person's face with nothing covering it"],
+        "clear": ["a face with the eyes clearly visible", "a person's face with nothing covering it",
+                  "a person wearing glasses", "a snapshot of a person's face", "a blurry photo of a face",
+                  "a face in the shade"],
         "covered": ["a person wearing sunglasses", "a face partly covered by a hand, a mask or a scarf",
                     "a face hidden behind something"],
     },
@@ -139,5 +141,8 @@ def counts(con, min_person=0.5, max_covered=0.5):
         if v["person"] < min_person:
             k = v["kind"] if v["kind"] != "person" else "unsure what"
             kinds[k] = kinds.get(k, 0) + 1
-    covered = sum(1 for v in s.values() if v["person"] >= min_person and v["covered"] > max_covered)
-    return {"faces": total, "looked": done, "failed": failed, "not_person": kinds, "covered": covered}
+    people = [v["covered"] for v in s.values() if v["person"] >= min_person]
+    covered = sum(1 for c in people if c > max_covered)
+    bands = [(t, sum(1 for c in people if c > t)) for t in (0.5, 0.7, 0.8, 0.9, 0.95)]
+    return {"faces": total, "looked": done, "failed": failed, "not_person": kinds, "covered": covered,
+            "covered_over": bands, "stale": bool(done) and not s}

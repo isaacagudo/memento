@@ -601,6 +601,10 @@ def cmd_people(args):
                   "hand) %d, kept out of the core." % (k["looked"], k["faces"], k["failed"],
                                                       ", ".join("%s %d" % kv for kv in sorted(k["not_person"].items()))
                                                       or "none", k["covered"]))
+            print("  Covered, by CLIP's certainty: %s (--max-covered sets where the core stops)."
+                  % ", ".join("over %.2f %d" % b for b in k["covered_over"]))
+        if k["stale"]:
+            print("CLIP's prompts changed: memento people --kinds --worker URL (only the prompts are sent again).")
         if s["tree"].get("most_lookalikes"):
             print("Faces that look like the most others: %s (about %d is usual)."
                   % (", ".join(str(c) for c in s["tree"]["most_lookalikes"]), people.K_NEAR))
@@ -786,7 +790,7 @@ def main(argv=None):
     p.add_argument("--min-person", type=float,
                    help="faces in the tree: least CLIP chance of a real person (with --kinds), 0.50" + kept)
     p.add_argument("--max-covered", type=float,
-                   help="core of the tree: most CLIP chance of sunglasses, a mask or a hand, 0.50" + kept)
+                   help="core of the tree: most CLIP chance of sunglasses, a mask or a hand, 0.90" + kept)
     p.add_argument("--core-score", type=float, help="core of the tree: least detector score, 0.90" + kept)
     p.add_argument("--core-quality", type=float,
                    help="core of the tree: least quality (size, sharpness, frontal; 0-1), 0.50" + kept)

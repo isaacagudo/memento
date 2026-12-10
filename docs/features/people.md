@@ -55,7 +55,7 @@ tree had them until changed, from the command line or the view, and a scan build
    With `--kinds`, CLIP embeds each face's thumbnail once (`face_kinds.classify`, kept in `face_clip`, the
    prompts' vectors in `vis_text`); `face_kinds.scores` gives P(person) among person, statue, painting, toy,
    animal and object, and P(covered) against clear. Under `min_person` (0.50) a face is left out as *not a
-   person*; over `max_covered` (0.50) it is not in the core.
+   person*; over `max_covered` (0.90; a zero-shot choice between two classes is overconfident) it is not in the core.
    `tree_info` counts them by reason, so the owner sees what the tree does not show. Each face keeps its 10 most similar faces and its 10 most similar faces of other days,
    never of its own photo, from 0.25 up.
 3. **Merges.** The pairs are taken from the most similar down. A pair joins its two branches unless they are

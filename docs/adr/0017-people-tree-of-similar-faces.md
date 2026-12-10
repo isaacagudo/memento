@@ -61,7 +61,7 @@ looks like B and B like C, so A and C end up together.
    detector also finds faces in statues, paintings, toys, animals and some objects, and no threshold of quality
    tells them from people. CLIP (the photo-analysis model, ADR 0019) looks at each face's 112 px thumbnail once
    (`face_clip`); zero-shot scores against two groups of prompts leave out faces less than 0.50 likely a real
-   person ("not a person", with the likeliest kind) and keep faces more than 0.50 likely covered (sunglasses, a
+   person ("not a person", with the likeliest kind) and keep faces more than 0.90 likely covered (sunglasses, a
    mask, a hand) out of the core. Faces CLIP has not looked at are kept.
    **Next: votes for the faces left over.** The faces left out or alone are a minority in recent photos and videos.
    Once the groups are firm (named, phase 2), each leftover face will be compared with every face of every group:
