@@ -12,9 +12,9 @@ MUSIQ on a 1024 px preview of the original, with a few plain measures for the re
 ## What the user gets
 
 - **Needs improvement** under "Weak photos" in the sidebar: one queue, the photos whose MUSIQ score is below the
-  user's cut-off, plus the ones the user marked. It combines with every other filter, and the viewer's arrows follow
+  user's cut-off or with a fifth or more burnt to white, plus the ones the user marked. It combines with every other filter, and the viewer's arrows follow
   it.
-- **In the viewer**: the score and the cut-off, the likely reason (*small*, *compressed*, *dark*, otherwise
+- **In the viewer**: the score and the cut-off, the likely reason (*small*, *compressed*, *dark*, *burnt*, otherwise
   *blurred*) and two buttons, **Needs it** and **It is fine**. The user's answer always wins over the score;
   pressing it again takes it back.
 - **Motion deblur suggested**: for a photo in the queue whose likely reason is *blurred*, the Restore panel opens
@@ -28,8 +28,8 @@ cut-off; subject filters (people, animal, document…) and "similar pictures" on
 
 1. `memento quality` lists the photos (images and RAW previews; non-personal pictures only with `--all`) that have
    no rating yet and reads each original, read-only, four at a time (`--jobs`). Pictures over 30 megapixels are
-   halved first. It keeps the megapixels, the JPEG quality estimated from the file's quantization table and the
-   mean brightness, and makes a JPEG preview of at most 1024 px on the longer side (never enlarged).
+   halved first. It keeps the megapixels, the JPEG quality estimated from the file's quantization table, the
+   mean brightness and the share of pixels burnt to white (all channels at 250 or more), and makes a JPEG preview of at most 1024 px on the longer side (never enlarged).
 2. The previews go in batches (16 by default) to the runner, this computer or `memento worker` with `--worker`,
    which rates each with MUSIQ: the picture at 224 and 384 px on its longer side and at its own size, cut into
    32 px patches with their position on a 10 × 10 grid and their scale, through the network trained on KonIQ-10k.
@@ -37,14 +37,16 @@ cut-off; subject filters (people, animal, document…) and "similar pictures" on
    the reference implementation by the export script); the network is one ONNX file run on the CPU by onnxruntime.
 3. Each batch is committed, so it can be stopped and run again; a photo that cannot be read or rated is recorded
    with its error and skipped until `--retry`.
-4. The queue is an SQL condition: a "yes" mark, or a score below `meta.quality_cutoff` (50 when not set) without a
-   "no" mark. `memento quality --cutoff SCORE` changes it; the counts under 40, 50 and 60 help to choose it
+4. The queue is an SQL condition: a "yes" mark, or a score below `meta.quality_cutoff` (50 when not set) or a fifth
+   or more burnt, without a "no" mark. A photo rated before a measure was added is measured again on the next run,
+   without rating it again. `memento quality --cutoff SCORE` changes it; the counts under 40, 50 and 60 help to choose it
    (`--counts-only` prints them without rating anything). Numbers only, never a file name.
 
 Why MUSIQ and these measures: on a random sample of photos marked by hand, the learned quality models on the whole
 preview separated *fine* from *needs an improvement* much better than CLIP's zero-shot scores or any single measure,
 MUSIQ best of all, and previews did better than full-size crops. None of the models says *why*; the megapixels and
-JPEG quality point at small or compressed photos, the brightness at dark ones (ADR 0022).
+JPEG quality point at small or compressed photos, the brightness at dark ones, the burnt share at blown-out skies
+(ADR 0022).
 
 About a third of a second per photo on four virtual x86 cores; the worker answers `POST /quality` (a zip of at most
 512 previews) with `{"scores": [...], "errors": [...]}` and keeps nothing.
@@ -85,7 +87,7 @@ It is Google Research's MUSIQ checkpoint trained on KonIQ-10k (Apache-2.0,
 | `vis_text(model, prompt, vec)` | The prompts' embeddings |
 | `vis_scores(hash, label, score)` | Each class's share in its group, `group.class` (below 0.01 not stored); derived, computed again when the labels change |
 | `vis_marks(hash, label, value, decided_at)` | The user's answers: `needs_improvement` (ADR 0022); `blurry`, `bad_quality`, `dim_indoors` (CLIP flags); 1 yes, 0 no |
-| `vis_quality(hash, score, megapixels, jpeg_quality, brightness, error, at)` | One MUSIQ score per photo and the measures behind the reason (NULL score and the error when it could not be rated) |
+| `vis_quality(hash, score, megapixels, jpeg_quality, brightness, burnt, error, at)` | One MUSIQ score per photo and the measures behind the reason (NULL score and the error when it could not be rated) |
 
 ## Where the models run
 

@@ -292,6 +292,7 @@ CREATE TABLE IF NOT EXISTS vis_quality (
     megapixels    REAL,
     jpeg_quality  INTEGER,         -- estimated from the quantization table; NULL if not a JPEG
     brightness    REAL,            -- mean of the preview, 0-255
+    burnt         REAL,            -- share of the preview's pixels burnt to white (all channels 250 or more)
     error         TEXT,
     at            REAL
 );
@@ -409,7 +410,8 @@ def _drop_stale_cache(con):
 
 # Columns added to tables that hold decisions or results (not a cache), for databases made by an older memento.
 ADDED_COLUMNS = (("res_jobs", "rotation", "INTEGER DEFAULT 0"), ("res_jobs", "refs", "TEXT"),
-                 ("res_jobs", "deblur", "TEXT"), ("res_jobs", "deblur_passes", "INTEGER DEFAULT 1"))
+                 ("res_jobs", "deblur", "TEXT"), ("res_jobs", "deblur_passes", "INTEGER DEFAULT 1"),
+                 ("vis_quality", "burnt", "REAL"))
 
 
 def _add_columns(con):

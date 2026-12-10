@@ -25,6 +25,8 @@ MARK = "needs_improvement"   # the vis_marks label of the user's answer
 SMALL_MP = 1.0               # under one megapixel: enlarge
 LOW_JPEG = 60                # JPEG quality estimated from the file's quantization table
 DARK = 60                    # mean brightness of the preview, 0-255
+BURNT = 0.10                 # share of the preview burnt to white: a blown-out sky or wall
+BURNT_QUEUE = 0.20           # a fifth of the picture burnt: in the queue whatever MUSIQ says (unless marked "no")
 
 QUEUE = "needs_improvement"
 
@@ -53,8 +55,8 @@ def queue_sql(alias="a"):
     marked no). The cut-off is read from memento.db, so changing it needs no restart."""
     mark = "SELECT 1 FROM main.vis_marks m WHERE m.hash = %s.hash AND m.label = '%s' AND m.value = %%d" % (alias, MARK)
     cut = "COALESCE((SELECT CAST(value AS REAL) FROM main.meta WHERE key = 'quality_cutoff'), %r)" % DEFAULT_CUTOFF
-    return ("(EXISTS (%s) OR (EXISTS (SELECT 1 FROM main.vis_quality q WHERE q.hash = %s.hash AND q.score < %s) "
-            "AND NOT EXISTS (%s)))" % (mark % 1, alias, cut, mark % 0))
+    return ("(EXISTS (%s) OR (EXISTS (SELECT 1 FROM main.vis_quality q WHERE q.hash = %s.hash AND (q.score < %s "
+            "OR q.burnt >= %r)) AND NOT EXISTS (%s)))" % (mark % 1, alias, cut, BURNT_QUEUE, mark % 0))
 
 
 QUEUE_SQL = {QUEUE: queue_sql()}
@@ -71,14 +73,17 @@ def jpeg_quality(im):
 
 
 def pending(con, everything=False, retry=False):
-    """[(hash, kind, orientation)] of the photos still to rate: images and RAW previews, personal ones only unless
-    everything=True; those that could not be read before only with retry=True."""
+    """[(hash, kind, orientation, score)] of the photos still to rate: images and RAW previews, personal ones only
+    unless everything=True; those that could not be read before only with retry=True. A photo rated before a measure
+    was added comes back with its score, to be measured again without rating it again."""
     cond = "" if everything else "AND a.nonpersonal = 0 "
     done = "q.score IS NOT NULL" if retry else "1"
     return con.execute(
-        "SELECT a.hash, m.kind, m.orientation FROM main.cat_assets a JOIN inv.media m ON m.hash = a.hash "
+        "SELECT a.hash, m.kind, m.orientation, (SELECT q.score FROM main.vis_quality q WHERE q.hash = a.hash) "
+        "FROM main.cat_assets a JOIN inv.media m ON m.hash = a.hash "
         "WHERE a.kind IN ('image', 'raw') %s"
-        "AND NOT EXISTS (SELECT 1 FROM main.vis_quality q WHERE q.hash = a.hash AND %s) ORDER BY a.hash"
+        "AND NOT EXISTS (SELECT 1 FROM main.vis_quality q WHERE q.hash = a.hash AND %s "
+        "AND NOT (q.score IS NOT NULL AND q.burnt IS NULL)) ORDER BY a.hash"
         % (cond, done)).fetchall()
 
 
@@ -95,7 +100,7 @@ def _con(db_path):
 
 
 def prepare(db_path, h, kind, orientation):
-    """(preview JPEG bytes, {megapixels, jpeg_quality, brightness}) of one photo, read from its original."""
+    """(preview JPEG bytes, {megapixels, jpeg_quality, brightness, burnt}) of one photo, read from its original."""
     data = pv.read_copy(_con(db_path), h)
     if data is None:
         raise OSError("no readable copy")
@@ -111,9 +116,19 @@ def prepare(db_path, h, kind, orientation):
     mp = im.width * im.height / 1e6
     im.thumbnail((PREVIEW_PX, PREVIEW_PX), resample=Image.BICUBIC)
     brightness = ImageStat.Stat(im.convert("L")).mean[0]
+    # burnt to white: the darkest channel of the pixel at 250 or more
+    burnt = sum(_min_channel(im).histogram()[250:]) / (im.width * im.height)
     buf = io.BytesIO()
     im.save(buf, "JPEG", quality=95)
-    return buf.getvalue(), {"megapixels": round(mp, 3), "jpeg_quality": jq, "brightness": round(brightness, 1)}
+    return buf.getvalue(), {"megapixels": round(mp, 3), "jpeg_quality": jq, "brightness": round(brightness, 1),
+                            "burnt": round(burnt, 4)}
+
+
+def _min_channel(im):
+    """An 'L' picture holding each pixel's darkest channel."""
+    from PIL import ImageChops
+    r, g, b = im.split()
+    return ImageChops.darker(ImageChops.darker(r, g), b)
 
 
 def analyze(con, runner, db_path, batch=16, jobs=4, limit=0, everything=False, retry=False, log=print):
@@ -127,21 +142,25 @@ def analyze(con, runner, db_path, batch=16, jobs=4, limit=0, everything=False, r
 
     def one(row):
         try:
-            return row[0], prepare(db_path, *row), None
+            return row[0], prepare(db_path, *row[:3]), None
         except Exception as err:  # noqa: BLE001  the kind of error only, never a path or the content
             return row[0], None, type(err).__name__
 
     with ThreadPoolExecutor(max(1, jobs)) as ex:
         for start in range(0, len(todo), batch):
             part = list(ex.map(one, todo[start:start + batch]))
+            known = {r[0]: r[3] for r in todo[start:start + batch] if r[3] is not None}
             ok = [(h, got) for h, got, err in part if got is not None]
-            scores, errors = runner.quality([got[0] for _, got in ok]) if ok else ([], [])
+            new = [(h, got) for h, got in ok if h not in known]     # rated already: measured again only
+            scores, errors = runner.quality([got[0] for _, got in new]) if new else ([], [])
+            rated = {h: (s, e) for (h, _), s, e in zip(new, scores, errors)}
+            rated.update({h: (known[h], None) for h, _ in ok if h in known})
             now = time.time()
-            rows = [(h, s, m["megapixels"], m["jpeg_quality"], m["brightness"], e, now)
-                    for (h, (_, m)), s, e in zip(ok, scores, errors)]
-            rows += [(h, None, None, None, None, err, now) for h, got, err in part if got is None]
+            rows = [(h, rated[h][0], m["megapixels"], m["jpeg_quality"], m["brightness"], m["burnt"], rated[h][1], now)
+                    for h, (_, m) in ok]
+            rows += [(h, known.get(h), None, None, None, None, err, now) for h, got, err in part if got is None]
             con.executemany("INSERT OR REPLACE INTO main.vis_quality(hash, score, megapixels, jpeg_quality, "
-                            "brightness, error, at) VALUES (?,?,?,?,?,?,?)", rows)
+                            "brightness, burnt, error, at) VALUES (?,?,?,?,?,?,?,?)", rows)
             mdb.set_meta(con, "quality_model", MODEL)
             con.commit()
             bad = sum(1 for r in rows if r[1] is None)
@@ -168,6 +187,8 @@ def counts(con, cuts=(40, 50, 60)):
     """Numbers only, for choosing the cut-off: photos under several scores, the queue, the marks."""
     out = {"under": {"%g" % c: con.execute("SELECT COUNT(*) FROM main.vis_quality WHERE score < ?",
                                             (c,)).fetchone()[0] for c in cuts}}
+    out["burnt"] = con.execute("SELECT COUNT(*) FROM main.vis_quality WHERE burnt >= ?",
+                               (BURNT_QUEUE,)).fetchone()[0]
     out["queue"] = con.execute("SELECT COUNT(*) FROM main.cat_assets a WHERE a.nonpersonal = 0 AND %s"
                                % queue_sql()).fetchone()[0]
     out["marked_yes"], out["marked_no"] = (x or 0 for x in con.execute(
@@ -176,9 +197,9 @@ def counts(con, cuts=(40, 50, 60)):
 
 
 def reasons(row):
-    """What probably needs fixing, from the measures: a list of 'small', 'compressed', 'dark', or ['blurred'] when
-    none of those explains a low score. A hint for the viewer, not a verdict."""
-    mp, jq, br = row
+    """What probably needs fixing, from the measures: a list of 'small', 'compressed', 'dark', 'burnt', or
+    ['blurred'] when none of those explains a low score. A hint for the viewer, not a verdict."""
+    mp, jq, br, burnt = (tuple(row) + (None,))[:4]
     out = []
     if mp is not None and mp < SMALL_MP:
         out.append("small")
@@ -186,13 +207,15 @@ def reasons(row):
         out.append("compressed")
     if br is not None and br < DARK:
         out.append("dark")
+    if burnt is not None and burnt >= BURNT:
+        out.append("burnt")
     return out or ["blurred"]
 
 
 def asset_info(con, h):
     """The viewer's view of one photo: its score, whether it is in the queue, the likely reason and the user's
     mark; None if it was not rated and not marked."""
-    row = con.execute("SELECT score, megapixels, jpeg_quality, brightness, error FROM main.vis_quality "
+    row = con.execute("SELECT score, megapixels, jpeg_quality, brightness, burnt, error FROM main.vis_quality "
                       "WHERE hash = ?", (h,)).fetchone()
     m = con.execute("SELECT value FROM main.vis_marks WHERE hash = ? AND label = ?", (h, MARK)).fetchone()
     mark = None if m is None else bool(m[0])
@@ -200,12 +223,13 @@ def asset_info(con, h):
         return None
     score = row[0] if row else None
     cut = cutoff(con)
-    flagged = mark if mark is not None else (score is not None and score < cut)
-    why = reasons(row[1:4]) if row and score is not None else []
-    return {"rated": score is not None, "error": row[4] if row else None,
+    burnt = row[4] if row else None
+    flagged = mark if mark is not None else (score is not None and (score < cut or (burnt or 0) >= BURNT_QUEUE))
+    why = reasons(row[1:5]) if row and score is not None else []
+    return {"rated": score is not None, "error": row[5] if row else None,
             "score": None if score is None else round(score, 1), "cutoff": cut, "flagged": flagged, "mark": mark,
             "reasons": why if flagged else [],
-            "megapixels": row[1] if row else None, "jpeg_quality": row[2] if row else None,
+            "megapixels": row[1] if row else None, "jpeg_quality": row[2] if row else None, "burnt": burnt,
             # the Restore panel ticks "Correct motion blur first" when the likely reason is blur (ADR 0022)
             "suggest_deblur": bool(flagged and why == ["blurred"])}
 

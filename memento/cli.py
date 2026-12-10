@@ -721,7 +721,8 @@ def cmd_quality(args):
     print("In all: %d photos rated, %d could not be." % (s["rated"], s["failed"]))
     print("Photos under a MUSIQ score of %s: %s" % (
         " | ".join(c["under"]), " | ".join("%d" % v for v in c["under"].values())))
-    print("Needs improvement (under %g, with your marks): %d; marked yes / no: %d / %d"
+    print("A fifth or more burnt to white: %d (in the queue whatever the score)" % c["burnt"])
+    print("Needs improvement (under %g, burnt, with your marks): %d; marked yes / no: %d / %d"
           % (s["cutoff"], c["queue"], c["marked_yes"], c["marked_no"]))
 
 

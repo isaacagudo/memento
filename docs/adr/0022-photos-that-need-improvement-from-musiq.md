@@ -27,7 +27,8 @@ better than full-size crops.
 
 - **`memento quality`** reads each photo's original (an image file or an archive member, read-only as always),
   makes a preview of at most **1024 px** on its longer side (never enlarged; pictures over 30 megapixels are halved
-  first), measures its **megapixels**, **JPEG quality** (from the quantization table) and **brightness**, and sends
+  first), measures its **megapixels**, **JPEG quality** (from the quantization table), **brightness** and the share
+  of **burnt** pixels (all three channels at 250 or more), and sends
   the preview to the runner: this computer or `memento worker` (`POST /quality`, a zip of previews). It is resumable
   and prints numbers only. Non-personal pictures only with `--all`.
 - **The score** is MUSIQ's (KonIQ-10k checkpoint), about 0 for a bad photo to 100 for a good one, computed on the
@@ -36,12 +37,15 @@ better than full-size crops.
   the CPU with onnxruntime; no PyTorch. The file is converted from Google's published checkpoint by
   `scripts/export_quality_model.py`, published in memento's `models-v1` release and checked by SHA-256 like the
   restoration models.
-- **One queue, *Needs improvement***: a photo is in it when its score is below the **cut-off**, or when the user
-  marked it so; a "no" mark always keeps it out. The cut-off is a setting in `memento.db` (`memento quality --cutoff
+- **One queue, *Needs improvement***: a photo is in it when its score is below the **cut-off**, when a fifth or more
+  of the preview is burnt to white, or when the user marked it so; a "no" mark always keeps it out. Checked on the
+  same marks, the burnt share alone told little, but most photos with a large blown-out area (a white sky or wall)
+  had been marked as needing an improvement, including some MUSIQ scored above the cut-off. The cut-off is a setting in `memento.db` (`memento quality --cutoff
   SCORE`); it defaults to 50, the middle of the scale, and each owner sets their own after looking at the counts and
   the queue. Changing it needs no new rating.
 - **The reason** shown in the viewer is a hint from the measures, not from the model: *small* under one megapixel,
-  *compressed* under JPEG quality 60, *dark* under a mean brightness of 60; otherwise *blurred*. The Restore panel
+  *compressed* under JPEG quality 60, *dark* under a mean brightness of 60, *burnt* from a tenth of the preview burnt
+  to white; otherwise *blurred*. The Restore panel
   starts with motion deblur ticked (ADR 0018) only for a photo in the queue whose reason is *blurred*.
 - **Marks**: the user answers *Needs it* or *It is fine* in the viewer; the answer wins over the score, can be taken
   back, and is kept in `vis_marks` under the label `needs_improvement`.
@@ -60,4 +64,5 @@ better than full-size crops.
   handles the dynamic shape poorly).
 - Marks on *needs improvement* are labelled examples; with enough of them, a small classifier on the score and the
   measures can replace the single cut-off.
-- memento.db schema 10 adds `vis_quality`; the cut-off is `meta.quality_cutoff`.
+- memento.db schema 10 adds `vis_quality`; the cut-off is `meta.quality_cutoff`. A photo rated before a measure is
+  added is measured again on the next run without being rated again.

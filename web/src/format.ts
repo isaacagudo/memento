@@ -119,6 +119,7 @@ export const QUALITY_REASONS: Record<string, string> = {
   small: "small: enlarge",
   compressed: "heavily compressed",
   dark: "dark",
+  burnt: "burnt highlights (white sky or wall)",
   blurred: "probably blurred or shaken",
 };
 

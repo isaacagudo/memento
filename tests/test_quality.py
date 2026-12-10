@@ -162,7 +162,7 @@ def test_cli_prints_numbers_and_keeps_the_cutoff(rated, capsys):
     con, db, _, _, files = rated
     main(["quality", "--db", db, "--counts-only", "--cutoff", "55"])
     out = capsys.readouterr().out
-    assert "Needs improvement (under 55" in out and "rated" in out
+    assert "Needs improvement (under 55" in out and "burnt to white" in out and "rated" in out
     assert quality.cutoff(mdb.connect(db)) == 55
     for name in files:
         assert name not in out
@@ -171,3 +171,35 @@ def test_cli_prints_numbers_and_keeps_the_cutoff(rated, capsys):
 def test_musiq_is_a_known_model():
     m = models.MODELS[models.MUSIQ_MODEL]
     assert m.kind == "quality" and m.licence == "Apache-2.0" and not m.accelerate
+
+
+def test_burnt_highlights_are_measured_and_fill_the_queue(rated):
+    con, db, runner, _, files = rated
+    dinner = blake(files["dinner"])
+    burnt = [b for (b,) in con.execute("SELECT burnt FROM main.vis_quality WHERE score IS NOT NULL")]
+    assert burnt and all(b is not None and 0 <= b <= 1 for b in burnt)
+    # a photo rated before the measure existed is measured again, not rated again
+    con.execute("UPDATE main.vis_quality SET burnt = NULL")
+    con.commit()
+    calls = len(runner.sizes)
+    again = quality.analyze(con, runner, db, log=lambda *a: None)
+    assert again["done"] == len(burnt) and len(runner.sizes) == calls
+    assert con.execute("SELECT COUNT(*) FROM main.vis_quality WHERE burnt IS NULL AND score IS NOT NULL"
+                       ).fetchone()[0] == 0
+    # a fifth of the picture burnt: in the queue even with a good score, with its reason; a "no" mark still wins
+    con.execute("UPDATE main.vis_quality SET burnt = 0.3 WHERE hash = ?", (dinner,))
+    con.commit()
+    q = quality.asset_info(con, dinner)
+    assert q["score"] >= quality.cutoff(con) and q["flagged"] and "burnt" in q["reasons"]
+    assert con.execute("SELECT COUNT(*) FROM main.cat_assets a WHERE a.hash = ? AND %s" % quality.queue_sql(),
+                       (dinner,)).fetchone()[0] == 1
+    quality.mark(con, dinner, False)
+    assert not quality.asset_info(con, dinner)["flagged"]
+
+
+def test_prepare_measures_a_white_sky(tmp_path):
+    from PIL import Image as Img
+    im = Img.new("RGB", (200, 100), (40, 90, 30))
+    im.paste((255, 255, 255), (0, 0, 200, 30))
+    assert abs(sum(quality._min_channel(im).histogram()[250:]) / 20000 - 0.3) < 1e-9
+    assert quality.reasons((4.0, 90, 120, 0.3)) == ["burnt"]

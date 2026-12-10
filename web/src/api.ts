@@ -66,18 +66,19 @@ export interface QualitySummary {
   cutoff: number; // photos scoring below it are in the queue
 }
 
-export type QualityReason = "small" | "compressed" | "dark" | "blurred";
+export type QualityReason = "small" | "compressed" | "dark" | "burnt" | "blurred";
 
 export interface QualityInfo {
   rated: boolean;
   error: string | null;
   score: number | null; // MUSIQ, about 0 (bad) to 100
   cutoff: number;
-  flagged: boolean; // under the cut-off, or marked yes by the user (a "no" mark wins)
+  flagged: boolean; // under the cut-off or a fifth burnt to white, or marked yes (a "no" mark wins)
   mark: boolean | null;
   reasons: QualityReason[]; // a hint from the measures, only when flagged
   megapixels: number | null;
   jpeg_quality: number | null;
+  burnt: number | null; // share of the preview burnt to white
   suggest_deblur: boolean; // the Restore panel ticks "Correct motion blur first"
 }
 
