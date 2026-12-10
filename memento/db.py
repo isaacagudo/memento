@@ -10,9 +10,9 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 7                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
+SCHEMA_VERSION = 8                 # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
                                    # 5: references used by a restoration run; 6: motion deblur of a run;
-                                   # 7: photo analysis with CLIP)
+                                   # 7: photo analysis with CLIP; 8: automatic rotation from faces)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -130,6 +130,31 @@ CREATE TABLE IF NOT EXISTS rotations (
     hash       TEXT PRIMARY KEY,
     turns      INTEGER NOT NULL CHECK (turns BETWEEN 1 AND 3),
     decided_at REAL
+);
+
+-- Automatic rotation from faces (engines/autorotate.py, ADR 0021). One row per photo looked at; a turn it applies
+-- is written to rotations like the user's, and this row remembers it was automatic and what was there before, so
+-- the user can undo it photo by photo or run by run. A photo the user turned or rejected is never turned again.
+CREATE TABLE IF NOT EXISTS rot_auto (
+    hash   TEXT PRIMARY KEY,
+    state  TEXT NOT NULL,      -- applied | check | upright | none | rejected | undone | accepted | user | error
+    turns  INTEGER NOT NULL DEFAULT 0,  -- quarter turns clockwise the faces ask for (on top of its own orientation)
+    prev   INTEGER NOT NULL DEFAULT 0,  -- the rotation before it was applied (what undo restores)
+    votes  TEXT,               -- JSON [[vote, faces] x 4], one per number of quarter turns
+    run    INTEGER,            -- rot_runs.id
+    at     REAL,               -- when it was looked at or decided last
+    error  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rot_auto_state ON rot_auto(state);
+CREATE TABLE IF NOT EXISTS rot_runs (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    started  REAL NOT NULL,
+    finished REAL,
+    params   TEXT,             -- JSON: which photos, apply or only suggest
+    looked   INTEGER DEFAULT 0,
+    turned   INTEGER DEFAULT 0,
+    to_check INTEGER DEFAULT 0,
+    undone   REAL              -- when the whole run was undone
 );
 
 -- Faces (engines/faces.py, ADR 0015): found in a photo, or in a restored picture, when the user asks (the viewer,

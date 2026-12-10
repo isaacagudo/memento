@@ -8,6 +8,7 @@
   memento models get                         # choose and download the restoration models (~/memento-models)
   memento worker --listen 192.168.64.1 --provider coreml   # serve them to memento on another machine
   memento analyze --worker http://192.168.64.1:8766   # CLIP scores: blurry and weak photos (ADR 0012, 0019)
+  memento autorotate                         # turn sideways photos by their faces, undoable (ADR 0021)
 """
 
 import argparse
@@ -375,6 +376,72 @@ def _worker_client(url, token_file):
     return engine.WorkerClient(url, token)
 
 
+def cmd_autorotate(args):
+    """Turn the photos that show sideways or upside down, from their faces (ADR 0021); prints numbers only."""
+    _logging(args)
+    db_path = os.path.abspath(args.db)
+    try:
+        con = mdb.connect(db_path)
+    except mdb.InventoryError as err:
+        sys.exit(str(err))
+    from .engines import autorotate, catalog
+    catalog.refresh(con, log=print)
+    if args.undo_run is not None:
+        if con.execute("SELECT 1 FROM main.rot_runs WHERE id = ?", (args.undo_run,)).fetchone() is None:
+            sys.exit("No automatic rotation run %d (memento autorotate --list shows them)." % args.undo_run)
+        print("Run %d undone: %d photos back as they were." % (args.undo_run, autorotate.undo_run(con, args.undo_run)))
+        return
+    if args.list:
+        s = autorotate.summary(con)
+        print("Looked at: %d photos. %s" % (s["looked"], ", ".join("%s %d" % kv for kv in sorted(s["states"].items()))))
+        for r in s["runs"]:
+            print("Run %d: looked at %d, turned %d (%d still turned), to check %d%s"
+                  % (r["id"], r["looked"], r["turned"], r["still_turned"], r["to_check"],
+                     ", undone" if r["undone"] else ""))
+        return
+    from .restore import engine
+    if args.worker:
+        runner = _worker_client(args.worker, args.worker_token_file)
+        reason = runner.ready()
+        if reason:
+            sys.exit(reason)
+    else:
+        import importlib.util
+        if importlib.util.find_spec("cv2") is None:
+            sys.exit("Finding faces here needs OpenCV (%s), or a worker: --worker URL." % RESTORE_EXTRA)
+        from .restore.models import DETECTOR, ModelDir, ModelError
+        models = ModelDir(args.models)
+        try:
+            models.path(DETECTOR)
+        except ModelError as err:
+            sys.exit("%s\nGet the face detector with: memento models get yunet --dir %s" % (err, args.models))
+        runner = engine.LocalRunner(engine.Restorer(models, engine.Backend("cpu")))
+    print("Faces looked for on %s" % runner.where)
+    try:
+        stats = autorotate.run(con, runner, all_cameras=args.all_cameras, everything=args.all, again=args.again,
+                               suggest_only=args.suggest_only, limit=args.limit, batch=args.batch)
+    except Exception as err:  # noqa: BLE001  model or worker: a clear message, no traceback
+        if args.log_level == "debug":
+            raise
+        sys.exit("Automatic rotation stopped: %s: %s" % (type(err).__name__, err))
+    print("Run %d: looked at %d photos in %.0f s (%d thumbnails unreadable)."
+          % (stats["run"], stats["looked"], stats["seconds"], stats["failed"]))
+    if args.suggest_only:
+        print("Turned: 0 (--suggest-only). To check: %d (%d clear turns, only suggested; %d where the faces "
+              "disagree). Already upright: %d. No clear face: %d."
+              % (stats["to_check"], stats["clear_suggested"], stats["to_check"] - stats["clear_suggested"],
+                 stats["upright"], stats["none"]))
+    else:
+        print("Turned: %d. To check (faces disagree): %d. Already upright: %d. No clear face: %d."
+              % (stats["turned"], stats["to_check"], stats["upright"], stats["none"]))
+    b = stats["by_turns"]
+    if any(b.values()):
+        print("Clear turns: %d right, %d upside down, %d left." % (b[1], b[2], b[3]))
+    if stats["turned"]:
+        print("Each one can be undone in the viewer; the whole run with: memento autorotate --undo-run %d"
+              % stats["run"])
+
+
 def cmd_analyze(args):
     """CLIP embeddings and scores of every photo (ADR 0012, ADR 0019); prints numbers only."""
     _logging(args)
@@ -500,6 +567,26 @@ def main(argv=None):
     p.add_argument("--rescore", action="store_true", help="compute every score again")
     _add_restore_args(p, local=False)
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser("autorotate", help="turn sideways photos by their faces, undoable (numbers only)")
+    p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
+    p.add_argument("--worker", metavar="URL", help="find the faces on a model worker, e.g. http://192.168.64.1:8766")
+    p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
+                   help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)
+    p.add_argument("--models", metavar="FOLDER", default=DEFAULT_MODELS,
+                   help="without --worker: folder with the face detector, yunet (default: %s)" % DEFAULT_MODELS)
+    p.add_argument("--all-cameras", action="store_true",
+                   help="also cameras with an orientation sensor (by default their photos are trusted as they are)")
+    p.add_argument("--all", action="store_true", help="also non-personal pictures (icons, wallpapers…)")
+    p.add_argument("--again", action="store_true",
+                   help="look again at the photos with nothing decided (to check, upright, no face, undone runs)")
+    p.add_argument("--suggest-only", action="store_true", help="turn nothing: clear cases go to 'Check rotation' too")
+    p.add_argument("--limit", type=int, default=0, help="look at most at this many photos (a trial run)")
+    p.add_argument("--batch", type=int, default=64, help="thumbnails per request (default: 64)")
+    p.add_argument("--list", action="store_true", help="only show the counts and the latest runs")
+    p.add_argument("--undo-run", type=int, metavar="RUN", help="undo the turns of one run (those not changed since)")
+    p.add_argument("--log-level", default="info", choices=("info", "debug"), help="debug: tracebacks and timings")
+    p.set_defaults(func=cmd_autorotate)
 
     p = sub.add_parser("duplicates", help="near-duplicate counts (numbers only, no paths), for tuning")
     p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")

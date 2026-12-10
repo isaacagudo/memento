@@ -173,8 +173,31 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, onCha
             onRotate={(turns) =>
               api.rotate(hash, turns).then(
                 (r) => {
-                  setA((d) => (d && d.media.hash === hash ? { ...d, rotation: r } : d));
+                  // the user's own turn wins over an automatic one (ADR 0021)
+                  setA((d) =>
+                    d && d.media.hash === hash
+                      ? {
+                          ...d,
+                          rotation: r,
+                          autorotate:
+                            d.autorotate && (d.autorotate.state === "applied" || d.autorotate.state === "check")
+                              ? { ...d.autorotate, state: "user" }
+                              : d.autorotate,
+                        }
+                      : d,
+                  );
                   onPatch(hash, { rotation: r });
+                  if (a?.autorotate?.state === "applied" || a?.autorotate?.state === "check") onChanged?.();
+                },
+                (e) => setError(String(e)),
+              )
+            }
+            onAuto={(action) =>
+              api.autorotate(hash, action).then(
+                (r) => {
+                  setA((d) => (d && d.media.hash === hash ? { ...d, rotation: r.rotation, autorotate: r.autorotate } : d));
+                  onPatch(hash, { rotation: r.rotation });
+                  onChanged?.();
                 },
                 (e) => setError(String(e)),
               )
@@ -216,6 +239,7 @@ interface DetailsProps {
   facesPanel: ReactNode;
   onCompare: (hash: string) => void;
   onRotate: (turns: number) => void;
+  onAuto: (action: "undo" | "accept") => void;
   onMark: (flag: WeakFlag, value: boolean | null) => void;
   onCount: (done: number) => void;
   refFaces: number;
@@ -273,7 +297,7 @@ function VisionNote({ v, onMark }: { v: VisionInfo; onMark: (flag: WeakFlag, val
   );
 }
 
-function Details({ a, facesPanel, onCompare, onRotate, onMark, onCount, refFaces, selected, onSelect }: DetailsProps) {
+function Details({ a, facesPanel, onCompare, onRotate, onAuto, onMark, onCount, refFaces, selected, onSelect }: DetailsProps) {
   const m = a.media;
   const flags: string[] = [];
   if (m.nonpersonal) flags.push(`Not personal (${String(m.nonpersonal_why ?? "").replace(/,/g, ", ")})`);
@@ -353,12 +377,37 @@ function Details({ a, facesPanel, onCompare, onRotate, onMark, onCount, refFaces
           <button onClick={() => onRotate(a.rotation + 1)} title="Turn right (stored in memento; the file is not changed)">
             ↻
           </button>
-          {a.rotation > 0 && (
+          {a.rotation > 0 && a.autorotate?.state !== "applied" && (
             <button className="link" onClick={() => onRotate(0)}>
               Undo
             </button>
           )}
         </div>
+      )}
+      {a.autorotate?.state === "applied" && (
+        <p className="dupnote">
+          Shown {TURNED[a.autorotate.turns]} automatically, from its faces.{" "}
+          <button className="link" onClick={() => onAuto("undo")}>
+            Undo
+          </button>
+        </p>
+      )}
+      {a.autorotate?.state === "check" && (
+        <p className="dupnote">
+          {a.autorotate.clear
+            ? `Its faces show it should be ${TURNED[a.autorotate.turns]}.`
+            : a.autorotate.turns
+              ? `Its faces suggest showing it ${TURNED[a.autorotate.turns]}, but they disagree.`
+              : "Its faces disagree on which way is up; it may be right as it is."}{" "}
+          {a.autorotate.turns > 0 && (
+            <button className="link" onClick={() => onAuto("accept")}>
+              Turn it
+            </button>
+          )}{" "}
+          <button className="link" onClick={() => onAuto("undo")}>
+            {a.autorotate.turns ? "Leave it as it is" : "It is right"}
+          </button>
+        </p>
       )}
       {a.vision && <VisionNote v={a.vision} onMark={onMark} />}
       {facesPanel}

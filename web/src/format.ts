@@ -101,6 +101,15 @@ export const QUEUE_LABELS: Record<string, [string, string]> = {
   near_duplicates: ["Near duplicates", "Photos with a resized or recompressed version of the same picture elsewhere"],
 };
 
+// Automatic rotation from faces (ADR 0021): queue label and tooltip.
+export const ROTATION_LABELS: Record<string, [string, string]> = {
+  turned_by_faces: ["Turned by faces", "Turned automatically because their faces were sideways or upside down"],
+  check_rotation: [
+    "Check rotation",
+    "A turn suggested, not applied: the faces disagree, or the run was told to only suggest",
+  ],
+};
+
 // Weak photos (ADR 0019): queue label, tooltip, and the viewer's question.
 export const WEAK_LABELS: Record<string, [string, string, string]> = {
   blurry: ["Blurry", "CLIP rates the photo blurry (camera shake or missed focus), or you marked it so", "Blurry?"],

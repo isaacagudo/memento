@@ -36,7 +36,7 @@ photos because he cannot trust his memory. memento does the same with photos who
 | 📦 **A clean library** | `YYYY/MM/` by date, deduplicated, tags written with ExifTool and verified, RAW kept with a JPEG | M3 |
 | 🗺️ **Places** | GPS from photos of the same event, GPX tracks, a map, and optional plugins that read clues in the picture | M4 |
 | 🔎 **Weak photos found** | CLIP, run locally or on a faster machine, scores every photo: queues of blurry, bad quality and dim indoor photos, with your own yes / no in the viewer; for blurry ones the Restore panel starts with motion deblur ticked | M6 |
-| 🪄 **Old photos restored** | Remove the smear of photos shaken during a long exposure, enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine. Turn sideways photos without touching the file. Mark the faces that matter, pick better faces of the same person from nearby photos as references, and restore those faces with them | M7 |
+| 🪄 **Old photos restored** | Remove the smear of photos shaken during a long exposure, enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine. Turn sideways photos without touching the file, by hand or automatically from their faces, each turn undoable. Mark the faces that matter, pick better faces of the same person from nearby photos as references, and restore those faces with them | M7 |
 
 ## 🖼️ What it looks like
 
@@ -95,6 +95,11 @@ nafnet-reds` (137 MB, MIT). See [docs/features/restore.md](docs/features/restore
 Optional photo analysis (M6): `pip install 'memento-photos[vision]'`, `memento models get clip-b32` (CLIP ViT-B/32,
 610 MB, MIT), then `memento analyze --worker http://<that ip>:8766` (or `--models ~/memento-models` to run it here).
 The *Weak photos* queues appear in the sidebar. See [docs/features/vision.md](docs/features/vision.md).
+
+Optional automatic rotation: with the face detector (`memento models get yunet`, 0.2 MB, MIT, and OpenCV from
+`[restore]`, or a worker), "Turn sideways photos by their faces" in the sidebar, or `memento autorotate`, turns the
+photos whose faces are sideways or upside down. Each turn can be undone in the viewer, and a whole run at once. See
+[ADR 0021](docs/adr/0021-automatic-rotation-from-faces.md).
 
 ## 🧭 How it works
 

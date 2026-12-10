@@ -61,6 +61,14 @@ Not in M1: selections, batches and every view that changes something.
 - **Rotation** ([ADR 0014](../adr/0014-rotation-stored-as-a-decision.md)). The viewer of a photo has turn left
   (↺), turn right (↻) and undo. The turn is stored in memento.db and shows at once in the preview, the timeline
   thumbnail and the duplicates view; the file is never changed.
+- **Automatic rotation** ([ADR 0021](../adr/0021-automatic-rotation-from-faces.md)). The sidebar's *Rotation*
+  section has "Turn sideways photos by their faces" (with options: also cameras with an orientation sensor; only
+  suggest), the progress of the run, and "Undo its n turns" for the latest run. Its queues are *Turned by faces* and
+  *Check rotation*. The viewer shows "Shown … automatically, from its faces · Undo", or for a suggestion "Turn it" /
+  "Leave it as it is". A photo you undo, or turn yourself, is never turned automatically again. Command line:
+  `memento autorotate [--worker URL | --models DIR] [--all-cameras] [--suggest-only] [--again] [--limit N]`,
+  `--list` and `--undo-run N`; it prints numbers only. With "only suggest" (`--suggest-only`) the clear turns wait in
+  *Check rotation* too: the command counts them apart, and the viewer says "Its faces show it should be …".
 - **Restored photos** ([restore.md](restore.md)). A "✦ n" badge on the timeline marks photos with finished
   restorations, and the "✦ Restored" filter (filter bar, or "Your work → Restored" in the sidebar) shows only them.
   The **Restorations** tab lists the runs of every photo: pending ones in run order, then the latest finished.
