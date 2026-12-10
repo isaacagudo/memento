@@ -105,7 +105,9 @@ photos whose faces are sideways or upside down. Each turn can be undone in the v
 Optional People view: with the face models (`memento models get yunet sface`, or a worker), the **People** tab finds
 the faces of every photo, in a range of dates first if you like (or `memento people --scan --from 2004 --to 2006`),
 and groups similar faces in a tree you can browse; it only reads the photos and keeps small face crops in memento's
-cache. See [docs/features/people.md](docs/features/people.md).
+cache. Groups grow from the best faces and favour being solid over being whole; faces too poor to compare, and
+statues, paintings or animals (`memento people --kinds`, with CLIP), are left out, each with its reason. See
+[docs/features/people.md](docs/features/people.md).
 
 ## 🧭 How it works
 
