@@ -286,7 +286,11 @@ class Upscaler:
                     progress.check()   # a stop that interrupted the call
                 raise
         on_tile = (lambda done, total: progress.set(self.stage, done, total)) if progress else None
-        out = self._tiled(rgb, infer, self.scale, self.tile, self.overlap, on_tile=on_tile)
+        report = {}
+        out = self._tiled(rgb, infer, self.scale, self.tile, self.overlap, on_tile=on_tile, report=report)
+        if report.get("guarded"):
+            log.warning("%s: the model went out of range on %d pixels; the picture was kept there, faded in",
+                        self.stage, report["guarded"])
         return out[: h * self.scale, : w * self.scale]
 
 

@@ -79,6 +79,10 @@ that the user marked blurry): see [vision.md](vision.md).
    inside a soft oval that leaves hair and background alone. Faces under 24 px in the original are left alone.
    Faces sent with references are cut from the picture before enlarging and restored by DMDNet instead
    ([faces.md](faces.md)).
+   Every tile's output is checked: a model's values should stay between 0 and 1, and where they go far outside
+   (NAFNet REDS does on some thin dark lines, on any execution provider, and then paints bright coloured squares),
+   those pixels and 16 px around them take the input picture instead, faded in over 8 px. The worker's log says how
+   many pixels were kept that way.
 4. The result comes back as JPEG (quality 95) and is written to `<memento.db>.restored/<ab>/<hash>-<run>.jpg`.
 
 Limits: enlarging up to 2.5 MP input; motion deblur up to 16 MP; faces only, up to 40 MP.
