@@ -528,3 +528,162 @@ export const runFaceUrl = (j: { id: number; created: number } | null, face: numb
   j
     ? `/api/restorations/${j.id}/faces/${face}?v=${Math.round(j.created * 1000)}`
     : `/api/restorations/0/faces/${face}?r=${r}&v=1`;
+
+// ---- People (ADR 0017), phase 1: the scan of every photo's faces and the tree of similar faces (read only)
+
+export type Strength = "sure" | "probable" | "doubtful";
+
+export interface PersonFace {
+  id: number;
+  hash: string;
+  date: string | null;
+  px: number | null;
+  quality: number;
+  rotation: number;
+  node?: number | null; // in a group: the merge that took it in
+}
+
+export interface PeopleGroup {
+  id: number; // numbered by size at each build: 1 is the largest
+  root: number;
+  size: number;
+  photos: number;
+  first: string | null;
+  last: string | null;
+  cohesion: number;
+  weakest: number;
+  strength: Strength;
+  faces: PersonFace[]; // a few representative faces, best first
+}
+
+export interface PeopleNode {
+  id: number;
+  parent: number | null;
+  a: number; // the pair of faces, one on each side, whose similarity made the merge
+  b: number;
+  sim: number;
+  cohesion: number; // mean similarity between the faces of the two sides
+  size: number;
+  first: string | null;
+  last: string | null;
+  strength: Strength;
+}
+
+export interface PeopleGroupDetail extends Omit<PeopleGroup, "faces"> {
+  nodes: PeopleNode[];
+  faces: PersonFace[];
+  representatives: number[];
+}
+
+export interface ScanProgress {
+  done: number;
+  total: number;
+  faces: number;
+  failed: number;
+}
+
+export interface PeopleStatus {
+  scan: {
+    available: boolean;
+    reason: string | null;
+    running: boolean;
+    progress: ScanProgress | null;
+    waiting: string | null;
+    building: boolean;
+    build_error: string | null;
+    last: (Partial<ScanProgress> & { error?: string; stopped?: boolean; seconds?: number }) | null;
+  };
+  counts: { photos: number; scanned: number; failed: number; faces: number };
+  tree: {
+    built: number;
+    faces: number;
+    groups: number;
+    grouped: number;
+    new_faces: number;
+    left_out: Record<string, number>; // faces too poor to compare, by reason
+    gate: PeopleGate; // the thresholds of the faces compared
+    core?: number; // good faces the groups grow from
+    attached?: number; // other faces that joined a group as leaves
+    link: number;
+    cohesion: number;
+    seconds: number;
+  } | null;
+  groups: number;
+  sizes: Record<string, number>;
+  strength: Partial<Record<Strength, number>>;
+  largest: number;
+  last_scan: { start: string | null; end: string | null; everything: boolean } | null;
+}
+
+export interface PeopleGate {
+  min_score: number;
+  min_px: number;
+  min_sharpness: number;
+  max_roll: number;
+  max_yaw: number;
+  max_lookalikes: number;
+  core_score: number;
+  core_quality: number;
+  attach: number;
+  min_person: number;
+  max_covered: number;
+  min_detail: number;
+  core_detail: number;
+}
+
+export interface LeftOutFace extends PersonFace {
+  value: number; // what left it out: its score, width, sharpness, yaw, roll, look-alikes or chance of a person
+  kind?: string | null; // what CLIP sees in it (statue, painting, toy, animal, object), if it looked
+}
+
+export interface LeftOut {
+  reason: string;
+  measure: string;
+  threshold: number | null;
+  total: number;
+  items: LeftOutFace[];
+}
+
+export interface PathStep extends PersonFace {
+  sim: number | null; // with the next step
+  strength: Strength | null;
+}
+
+const post = <T>(path: string, body: object) =>
+  get<T>(path, undefined, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+export const peopleApi = {
+  status: () => get<PeopleStatus>("/api/people"),
+  scan: (start: string, end: string, everything: boolean, retry: boolean) =>
+    post<PeopleStatus>("/api/people/scan", { start: start || null, end: end || null, everything, retry }),
+  stop: () => post<PeopleStatus>("/api/people/scan/stop", {}),
+  rebuild: (gate?: Partial<PeopleGate>) => post<PeopleStatus>("/api/people/tree", gate ? { gate } : {}),
+  leftOut: (reason: string, offset: number, limit: number, worst: boolean) =>
+    get<LeftOut>(
+      "/api/people/left-out",
+      new URLSearchParams({ reason, offset: String(offset), limit: String(limit), worst: String(worst) }),
+    ),
+  groups: (offset: number, limit: number, minSize: number) =>
+    get<{ total: number; smaller: number; items: PeopleGroup[] }>(
+      "/api/people/groups",
+      new URLSearchParams({ offset: String(offset), limit: String(limit), min_size: String(minSize) }),
+    ),
+  group: (id: number) => get<PeopleGroupDetail>(`/api/people/groups/${id}`),
+  ungrouped: (offset: number, limit: number) =>
+    get<{ total: number; items: PersonFace[] }>(
+      "/api/people/ungrouped",
+      new URLSearchParams({ offset: String(offset), limit: String(limit) }),
+    ),
+  path: (face: number, to?: number) =>
+    get<{ group: number | null; steps: PathStep[] }>(
+      `/api/faces/${face}/path`,
+      new URLSearchParams(to === undefined ? {} : { to: String(to) }),
+    ),
+};
+
+// A small crop of a face kept when it was found; r (its photo's rotation) keys the browser cache.
+export const faceThumbUrl = (f: { id: number; rotation: number }) => `/api/faces/${f.id}/thumb?r=${f.rotation}`;

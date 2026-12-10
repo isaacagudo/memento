@@ -9,6 +9,7 @@
   memento worker --listen 192.168.64.1 --provider coreml   # serve them to memento on another machine
   memento analyze --worker http://192.168.64.1:8766   # CLIP scores: blurry and weak photos (ADR 0012, 0019)
   memento autorotate                         # turn sideways photos by their faces, undoable (ADR 0021)
+  memento people --scan --from 2004 --to 2006   # find every photo's faces, then group similar ones (ADR 0017)
 """
 
 import argparse
@@ -16,6 +17,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 import webbrowser
 
 from . import __version__
@@ -442,6 +444,178 @@ def cmd_autorotate(args):
               % stats["run"])
 
 
+def cmd_people(args):
+    """Find the faces of every photo and build the tree of similar faces (ADR 0017); prints numbers only."""
+    _logging(args)
+    db_path = os.path.abspath(args.db)
+    try:
+        con = mdb.connect(db_path)
+    except mdb.InventoryError as err:
+        sys.exit(str(err))
+    from .engines import catalog, people
+    catalog.refresh(con, log=print)
+    if args.scan:
+        from .engines.faces import FaceIndex
+        from .restore import engine
+        try:
+            people.date_range(args.date_from, args.date_to)
+        except ValueError as err:
+            sys.exit(str(err))
+        if args.worker:
+            runner = _worker_client(args.worker, args.worker_token_file)
+            reason = runner.ready()
+            if reason:
+                sys.exit(reason)
+        else:
+            import importlib.util
+            if importlib.util.find_spec("cv2") is None:
+                sys.exit("Finding faces here needs OpenCV (%s), or a worker: --worker URL." % RESTORE_EXTRA)
+            from .restore.models import DETECTOR, RECOGNIZER, ModelDir, ModelError
+            models = ModelDir(args.models)
+            try:
+                models.path(DETECTOR)
+                models.path(RECOGNIZER)
+            except ModelError as err:
+                sys.exit("%s\nGet the face models with: memento models get yunet sface --dir %s" % (err, args.models))
+            runner = engine.LocalRunner(engine.Restorer(models, engine.Backend("cpu")))
+        index = FaceIndex(db_path, runner)
+        todo = people.candidates(con, args.date_from, args.date_to, args.all, args.retry)
+        if args.limit:
+            todo = todo[:args.limit]
+        print("Faces looked for on %s: %d photos to analyse" % (runner.where, len(todo)))
+        last = [0.0]
+
+        def progress(s):
+            if time.time() - last[0] >= 30 or s["done"] == s["total"]:
+                last[0] = time.time()
+                print("%d of %d photos, %d faces, %d failed" % (s["done"], s["total"], s["faces"], s["failed"]))
+
+        try:
+            stats = people.scan(con, index, todo, progress=progress,
+                                log=lambda m: print(m) if args.log_level == "debug" else None)
+        except KeyboardInterrupt:
+            print("Stopped: what was found is kept; run it again to go on.")
+            stats = None
+        except OSError as err:
+            sys.exit("Scan stopped: %s" % err)
+        if stats:
+            print("Analysed %d photos in %.0f s: %d faces, %d could not be read."
+                  % (stats["done"], stats["seconds"], stats["faces"], stats["failed"]))
+    if args.kinds:
+        from .engines import face_kinds
+        from .engines.faces import FaceIndex
+        from .restore import engine
+        if args.worker:
+            runner = _worker_client(args.worker, args.worker_token_file)
+            reason = runner.ready()
+            if reason:
+                sys.exit(reason)
+        else:
+            import importlib.util
+            missing = [m for m in ("onnxruntime", "tokenizers") if importlib.util.find_spec(m) is None]
+            if missing:
+                sys.exit("CLIP here needs %s (%s), or a worker: --worker URL." % (", ".join(missing), VISION_EXTRA))
+            from .restore.models import CLIP_VISUAL, ModelDir, ModelError
+            models = ModelDir(args.models)
+            try:
+                models.path(CLIP_VISUAL)
+            except ModelError as err:
+                sys.exit("%s\nGet the CLIP files with: memento models get clip-b32 --dir %s, or use a worker."
+                         % (err, args.models))
+            runner = engine.LocalRunner(engine.Restorer(models, engine.Backend("cpu")))
+        index = FaceIndex(db_path, runner)
+        print("What each face is (CLIP), on %s: %d faces to look at" % (runner.where, len(face_kinds.pending(con,
+                                                                                                         args.retry))))
+        last = [time.time()]
+
+        def kinds_progress(s):
+            if time.time() - last[0] >= 30 or s["done"] == s["total"]:
+                last[0] = time.time()
+                print("%d of %d faces, %d failed" % (s["done"], s["total"], s["failed"]))
+        try:
+            stats = face_kinds.classify(con, runner, index, retry=args.retry, limit=args.limit,
+                                        progress=kinds_progress)
+        except KeyboardInterrupt:
+            print("Stopped: what was found is kept; run it again to go on.")
+            stats = None
+        except Exception as err:  # noqa: BLE001  model or worker: a clear message, no traceback
+            if args.log_level == "debug":
+                raise
+            sys.exit("CLIP stopped: %s: %s" % (type(err).__name__, err))
+        if stats:
+            print("Looked at %d faces in %.0f s, %d could not be read." % (stats["done"], stats["seconds"],
+                                                                          stats["failed"]))
+    if args.scan or args.build or args.kinds:
+        from .engines import face_detail
+        from .engines.faces import FaceIndex
+        n = len(face_detail.pending(con))
+        if n:
+            print("Measuring the real detail of %d faces (once, from their thumbnails)…" % n)
+            d = face_detail.measure(con, FaceIndex(db_path, None))
+            print("Measured %d faces in %.0f s, %d unreadable." % (d["done"], d["seconds"], d["failed"]))
+        params = people.settings(con)
+        for k in ("link", "cohesion"):
+            if getattr(args, k) is not None:
+                params[k] = getattr(args, k)
+        for k in people.GATE:
+            if getattr(args, k) is not None:
+                params["gate"][k] = getattr(args, k)
+        info = people.build(con, **params)
+        print("Tree of %d faces built in %.1f s: %d groups (%d faces), %d alone. Merges refused: %s."
+              % (info["faces"], info["seconds"], info["groups"], info["grouped"], info["faces"] - info["grouped"],
+                 ", ".join("%s %d" % kv for kv in sorted(info["refused"].items())) or "none"))
+    c = people.counts(con, args.all)
+    s = people.summary(con)
+    print("Photos: %d, analysed %d, failed %d. Faces: %d." % (c["photos"], c["scanned"], c["failed"], c["faces"]))
+    if s["tree"]:
+        print("Groups by size: %s; largest %d. By weakest merge: %s."
+              % (", ".join("%s: %d" % (k, s["sizes"].get(k, 0)) for k in ("2", "3-9", "10-99", "100+")),
+                 s["largest"], ", ".join("%s %d" % (k, s["strength"].get(k, 0)) for k in ("sure", "probable",
+                                                                                       "doubtful"))))
+        for g in s["top"]:
+            print("  Group %d: %d faces in %d photos, %s-%s, mean similarity %.2f, weakest join %.2f"
+                  % (g["id"], g["size"], g["photos"], (g["first"] or "?")[:4], (g["last"] or "?")[:4],
+                     g["cohesion"], g["weakest"]))
+        out = s["tree"]["left_out"]
+        if out:
+            print("Faces left out of the tree: %s." % ", ".join("%s %d" % kv for kv in sorted(out.items())))
+        g = s["tree"]["gate"]
+        print("Thresholds: link %.2f, cohesion %.2f; faces with detector score >= %.2f, >= %g px wide, real detail >= "
+              "%g px, sharpness >= %g, tilt <= %g degrees, yaw <= %.2f, like at most %d faces (People tab: the faces "
+              "left out, by reason)." % (s["tree"]["link"], s["tree"]["cohesion"], g["min_score"], g["min_px"],
+                                         g["min_detail"], g["min_sharpness"], g["max_roll"], g["max_yaw"],
+                                         g["max_lookalikes"]))
+        if "core" in s["tree"]:
+            print("Core of the tree: %d good faces (detector score >= %.2f, quality >= %.2f, real detail >= %g px). Of "
+                  "the %d other faces, %d joined a group at >= %.2f; the rest are alone."
+                  % (s["tree"]["core"], g["core_score"], g["core_quality"], g["core_detail"],
+                     s["tree"]["faces"] - s["tree"]["core"], s["tree"]["attached"], g["attach"]))
+            from .engines import face_detail
+            dist = face_detail.distribution(con)
+            if dist:
+                print("Real detail of the faces (px): %s." % ", ".join("%s %d" % kv for kv in dist))
+        from .engines import face_kinds
+        k = face_kinds.counts(con, g["min_person"], g["max_covered"])
+        if k["looked"] or k["failed"]:
+            print("CLIP looked at %d of %d faces (%d unreadable): not a person %s; covered (sunglasses, a mask, a "
+                  "hand) %d, kept out of the core." % (k["looked"], k["faces"], k["failed"],
+                                                      ", ".join("%s %d" % kv for kv in sorted(k["not_person"].items()))
+                                                      or "none", k["covered"]))
+            print("  Covered, by CLIP's certainty: %s (--max-covered sets where the core stops)."
+                  % ", ".join("over %.2f %d" % b for b in k["covered_over"]))
+        if k["stale"]:
+            print("CLIP's prompts changed: memento people --kinds --worker URL (only the prompts are sent again).")
+        if s["tree"].get("most_lookalikes"):
+            print("Faces that look like the most others: %s (about %d is usual)."
+                  % (", ".join(str(c) for c in s["tree"]["most_lookalikes"]), people.K_NEAR))
+        if out.get("sideways"):
+            print("Sideways faces come in once their photos are turned (memento autorotate).")
+        if s["tree"]["new_faces"]:
+            print("%d faces found since the tree was built: memento people --build" % s["tree"]["new_faces"])
+    else:
+        print("No tree yet: memento people --build")
+
+
 def cmd_analyze(args):
     """CLIP embeddings and scores of every photo (ADR 0012, ADR 0019); prints numbers only."""
     _logging(args)
@@ -587,6 +761,52 @@ def main(argv=None):
     p.add_argument("--undo-run", type=int, metavar="RUN", help="undo the turns of one run (those not changed since)")
     p.add_argument("--log-level", default="info", choices=("info", "debug"), help="debug: tracebacks and timings")
     p.set_defaults(func=cmd_autorotate)
+
+    p = sub.add_parser("people", help="find every photo's faces and group similar ones (numbers only)")
+    p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
+    p.add_argument("--scan", action="store_true", help="find the faces of the photos not analysed yet, then build")
+    p.add_argument("--from", dest="date_from", metavar="DATE", help="scan from this date (YYYY, YYYY-MM or YYYY-MM-DD)")
+    p.add_argument("--to", dest="date_to", metavar="DATE", help="scan up to this date; with a range, from its middle out")
+    p.add_argument("--all", action="store_true", help="also non-personal pictures (icons, wallpapers…)")
+    p.add_argument("--retry", action="store_true", help="try again the photos that could not be read")
+    p.add_argument("--limit", type=int, default=0, help="analyse at most this many photos (a trial run)")
+    p.add_argument("--build", action="store_true", help="only build the tree again from the faces found")
+    p.add_argument("--kinds", action="store_true",
+                   help="look at each face with CLIP (statue, painting, animal, object; sunglasses), then build")
+    kept = " until changed (then as the last tree)"
+    p.add_argument("--link", type=float, help="least similarity of a pair that joins: 0.50" + kept)
+    p.add_argument("--cohesion", type=float,
+                   help="least mean similarity between two branches that join: 0.30" + kept)
+    p.add_argument("--min-score", type=float, help="faces in the tree: least detector score, 0.60" + kept)
+    p.add_argument("--min-px", type=float, help="faces in the tree: least width in the analysed picture, 20" + kept)
+    p.add_argument("--min-sharpness", type=float, help="faces in the tree: least sharpness, 15" + kept)
+    p.add_argument("--max-roll", type=float, help="faces in the tree: most tilt of the eyes in degrees, 30" + kept)
+    p.add_argument("--max-yaw", type=float, help="faces in the tree: most turn towards a profile, 0.45" + kept)
+    p.add_argument("--max-lookalikes", type=int,
+                   help="faces in the tree: like at most this many faces of other photos, 30" + kept)
+    p.add_argument("--min-detail", type=int,
+                   help="faces in the tree: least effective width, the real detail in px (8-60), 20" + kept)
+    p.add_argument("--core-detail", type=int, help="core of the tree: least effective width in px, 24" + kept)
+    p.add_argument("--min-person", type=float,
+                   help="faces in the tree: least CLIP chance of a real person (with --kinds), 0.50" + kept)
+    p.add_argument("--max-covered", type=float,
+                   help="core of the tree: most CLIP chance of sunglasses, a mask or a hand, 0.70" + kept)
+    p.add_argument("--core-score", type=float, help="core of the tree: least detector score, 0.90" + kept)
+    p.add_argument("--core-quality", type=float,
+                   help="core of the tree: least quality (size, sharpness, frontal; 0-1), 0.50" + kept)
+    p.add_argument("--attach", type=float,
+                   help="other faces join a group only this similar to one of its core faces, 0.50" + kept)
+    p.add_argument("--core-votes", type=int,
+                   help="core branches join only with this many pairs across them from 0.363, 2" + kept)
+    p.add_argument("--attach-votes", type=int,
+                   help="and only if this many of their nearest core faces are of that group, 2" + kept)
+    p.add_argument("--worker", metavar="URL", help="find the faces on a model worker, e.g. http://192.168.64.1:8766")
+    p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
+                   help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)
+    p.add_argument("--models", metavar="FOLDER", default=DEFAULT_MODELS,
+                   help="without --worker: folder with yunet and sface (default: %s)" % DEFAULT_MODELS)
+    p.add_argument("--log-level", default="info", choices=("info", "debug"), help="debug: each photo that fails")
+    p.set_defaults(func=cmd_people)
 
     p = sub.add_parser("duplicates", help="near-duplicate counts (numbers only, no paths), for tuning")
     p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")

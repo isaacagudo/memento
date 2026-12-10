@@ -100,6 +100,8 @@ memento serve --worker http://<mac>:8766   # restoration on a model worker (M7)
 memento worker --models <folder> --listen <ip> --provider coreml   # on the faster machine (M7)
 memento analyze --worker http://<mac>:8766   # CLIP scores of every photo, numbers only (M6)
 memento autorotate                    # turn sideways photos by their faces, undoable (numbers only)
+memento people --scan [--from 2004 --to 2006]   # every photo's faces, then the tree of similar faces (numbers only)
+memento people --kinds --worker http://<mac>:8766   # CLIP on each face: statues, paintings, animals out (numbers only)
 memento export --to /volume1/homes/isaac/Photos [--dry-run]
 memento undo <batch>                  # also available in the UI
 ```
@@ -126,10 +128,12 @@ restoring with them adds `references` to a run and `/api/restorations/<id>/faces
 rotation adds `autorotate` to `/api/summary` and `/api/assets/<hash>`, `PUT /api/assets/<hash>/autorotate`
 (`{"action": "undo" | "accept"}`), `/api/autorotate` (`GET` status and runs, `POST` start a run),
 `/api/autorotate/runs/<id>/undo` (`POST`), and the `turned_by_faces` and `check_rotation` queues
-([ADR 0021](adr/0021-automatic-rotation-from-faces.md)).
+([ADR 0021](adr/0021-automatic-rotation-from-faces.md)). People adds `/api/people` (`GET`), `/api/people/scan`
+(`POST`, and `/stop`), `/api/people/tree` (`POST`), `/api/people/groups` and `/groups/<id>`, `/api/people/ungrouped`, `/api/people/left-out`,
+and `/api/faces/<id>/path` and `/thumb` (all `GET`) ([ADR 0017](adr/0017-people-tree-of-similar-faces.md)).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
-near duplicates, previews, raw tags, restoration runs, faces, photo analysis and automatic rotation, `restore/` with the models,
+near duplicates, previews, raw tags, restoration runs, faces, people, photo analysis and automatic rotation, `restore/` with the models,
 engine, face analysis and worker, `vision/` with CLIP, its labels and what travels to the worker,
 `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
 `memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
@@ -147,6 +151,7 @@ tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.
 | Photo analysis: weak photos, subjects, similar pictures (optional, local CLIP) | [features/vision.md](features/vision.md) |
 | Photo restoration: enlarge old photos and restore faces from the viewer (optional, local models) | [features/restore.md](features/restore.md) |
 | Faces of a photo, the important ones, and references of the same person to restore them | [features/faces.md](features/faces.md) |
+| People: every photo's faces grouped in a tree of similar faces, with why each face is there | [features/people.md](features/people.md) |
 
 ## Privacy and performance
 
@@ -194,6 +199,10 @@ before any fix is possible.
    [ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)). The important faces can be restored with
    references of the same person chosen from nearby photos ([features/faces.md](features/faces.md), ADRs
    [0015](adr/0015-faces-and-references-for-restoration.md) and [0016](adr/0016-faces-restored-with-their-references.md)).
+9. **People** (optional extra, on the faces of M7): every photo's faces grouped by person in a tree that shows why
+   each face is there, then confirming and naming, removing wrong faces with those they drew in, search by person
+   and age, and references from the person ([features/people.md](features/people.md),
+   [ADR 0017](adr/0017-people-tree-of-similar-faces.md)). Phase 1 done: the scan and the read-only tree.
 
 ## Open questions
 

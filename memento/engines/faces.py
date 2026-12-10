@@ -32,6 +32,7 @@ MAX_WINDOW = 400      # photos analysed around one photo
 MAX_SUGGESTIONS = 48
 MAX_REFS = 8
 CROP_PX = 192
+THUMB_PX = 112        # small crops kept when a photo is analysed, for the People view (no preview needed)
 JOB_SIDE = 1600       # restored pictures are reduced to this before looking for faces
 RETRY_SECONDS = 10
 
@@ -241,8 +242,25 @@ class FaceIndex:
 
     # ---- analysing one picture ----
 
-    def scan_photo(self, con, h, force=False):
-        """Find the faces of a photo, as the user shows it now. Returns False when they are already known."""
+    def picture(self, con, h, keep=True):
+        """(the picture whose faces are looked for: the preview as the user shows the photo now, and that rotation).
+        keep=False does not write the preview to the cache (a scan of every photo). Picture None: no copy is
+        reachable."""
+        row = con.execute("SELECT kind, orientation FROM inv.media WHERE hash = ?", (h,)).fetchone()
+        if row is None:
+            raise LookupError("unknown asset")
+        turns = rotations.get(con, h)
+        if keep:
+            path = preview.get_preview(con, self.db_path, h, row[0], row[1], turns)
+            if path is None:
+                return None, turns
+            with open(path, "rb") as f:
+                return f.read(), turns
+        return preview.preview_bytes(con, self.db_path, h, row[0], row[1], turns), turns
+
+    def scan_photo(self, con, h, force=False, picture=None):
+        """Find the faces of a photo, as the user shows it now. Returns False when they are already known.
+        picture: what picture() returned, read beforehand (a scan reads the next photos while one is analysed)."""
         row = con.execute("SELECT kind, orientation, width, height FROM inv.media WHERE hash = ?", (h,)).fetchone()
         if row is None:
             raise LookupError("unknown asset")
@@ -254,12 +272,13 @@ class FaceIndex:
         if rec and rec[0] == turns and not rec[1] and not force:
             return False
         runner = self._runner()
-        path = preview.get_preview(con, self.db_path, h, kind, orientation, turns)
-        if path is None:
+        if picture is None or picture[1] != turns:
+            picture = self.picture(con, h)
+        data = picture[0]
+        if data is None:
             self._record(con, h, 0, turns, None, "no copy of this photo is reachable now")
             raise OSError("no copy of this photo is reachable now")
-        with open(path, "rb") as f:
-            out = runner.faces(f.read())
+        out = runner.faces(data)
         if width and height and (orientation or 1) >= 5:
             width, height = height, width                 # as the photo's own orientation shows it
         full_w = (height if turns % 2 else width) or out["width"]     # as the user's rotation shows it
@@ -269,8 +288,52 @@ class FaceIndex:
             x, y, w, hh = turn_box(*f["box"], back)
             found.append(dict(f, box=(x, y, w, hh), points=turn_points(f["points"], back),
                               px=round(f["box"][2] * full_w)))
-        self._store(con, h, 0, turns, found)
+        ids = self._store(con, h, 0, turns, found)
+        self._save_thumbs(data, out["faces"], ids, back)
         return True
+
+    def thumb_path(self, face_id):
+        return os.path.join(mdb.cache_dir(self.db_path), "faces", "%03d" % (face_id % 1000), "%d.webp" % face_id)
+
+    def _save_thumbs(self, data, analysed, ids, back):
+        """Small crops of the faces just found, in the photo's own frame (before the user's rotation, like the
+        boxes): the People view shows thousands of faces without reading any photo again."""
+        from PIL import Image
+
+        try:
+            im = Image.open(io.BytesIO(data)).convert("RGB")
+        except OSError as err:
+            log.info("faces: no thumbnails: %s", err)
+            return
+        W, H = im.size
+        for f, face_id in zip(analysed, ids):
+            x, y, w, h = f["box"]
+            side = 1.7 * max(w * W, h * H)
+            cx, cy = (x + w / 2) * W, (y + h / 2) * H
+            box = tuple(int(round(v)) for v in (cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2))
+            out = rotations.apply(im.crop(box).resize((THUMB_PX, THUMB_PX), Image.LANCZOS), back)
+            buf = io.BytesIO()
+            out.save(buf, "WEBP", quality=80)
+            preview._write(self.thumb_path(face_id), buf.getvalue())
+
+    def thumb(self, con, face_id):
+        """A small crop of a face (WebP), upright as its photo is shown now: the one kept when it was found, or
+        made now from its photo's preview (and kept)."""
+        from PIL import Image
+
+        f = self.face(con, face_id)
+        if f["job"]:
+            return self.crop(con, face_id)
+        path = self.thumb_path(face_id)
+        if not os.path.isfile(path):
+            im = Image.open(io.BytesIO(self.crop(con, face_id, 0))).resize((THUMB_PX, THUMB_PX), Image.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, "WEBP", quality=80)
+            preview._write(path, buf.getvalue())
+        turns = rotations.get(con, f["hash"])
+        with open(path, "rb") as fh:
+            data = fh.read()
+        return rotations.rotate_webp(data, turns, 80) if turns else data
 
     def scan_job(self, con, job_id):
         """Find the faces of a restored picture (frame: the file as it is)."""
@@ -306,7 +369,8 @@ class FaceIndex:
         old = [_face(r) for r in con.execute("SELECT %s FROM main.faces WHERE hash = ? AND job = ?" % FACE_COLS,
                                              (h, job))]
         used = set()
-        for f in sorted(found, key=lambda f: -f["box"][2] * f["box"][3]):
+        ids = [None] * len(found)
+        for k, f in sorted(enumerate(found), key=lambda kf: -kf[1]["box"][2] * kf[1]["box"][3]):
             best, best_iou = None, 0.4
             for o in old:
                 if o["id"] in used:
@@ -320,13 +384,16 @@ class FaceIndex:
                 used.add(best["id"])
                 con.execute("UPDATE main.faces SET x=?, y=?, w=?, h=?, points=?, px=?, score=?, sharpness=?, yaw=?, "
                             "roll=?, embedding=? WHERE id = ?", (*vals, best["id"]))
+                ids[k] = best["id"]
             else:
-                con.execute("INSERT INTO main.faces(hash, job, x, y, w, h, points, px, score, sharpness, yaw, roll, "
-                            "embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (h, job, *vals))
+                ids[k] = con.execute("INSERT INTO main.faces(hash, job, x, y, w, h, points, px, score, sharpness, yaw, "
+                                     "roll, embedding) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                                     (h, job, *vals)).lastrowid
         for o in old:
             if o["id"] not in used and not self._has_decision(con, o["id"]):
                 con.execute("DELETE FROM main.faces WHERE id = ?", (o["id"],))
         self._record(con, h, job, turns, len(found))
+        return ids
 
     @staticmethod
     def _has_decision(con, face_id):

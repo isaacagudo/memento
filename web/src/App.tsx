@@ -7,23 +7,26 @@ import { api, Days, faceUrl, Filters, Item, NO_FILTERS, Picking, Queue, RestoreO
 import { count, QUEUE_LABELS, WEAK_LABELS } from "./format";
 import { AutoRotate } from "./AutoRotate";
 import { Duplicates } from "./Duplicates";
+import { People } from "./People";
 import { RestoreQueue } from "./RestoreQueue";
 import { Timeline } from "./Timeline";
 import { Viewer } from "./Viewer";
 
-type View = "timeline" | "duplicates" | "restorations";
-const VIEWS: View[] = ["timeline", "duplicates", "restorations"];
+type View = "timeline" | "duplicates" | "restorations" | "people";
+const VIEWS: View[] = ["timeline", "duplicates", "restorations", "people"];
 interface Route {
   view: View;
   group: string | null; // duplicates: the asset whose group is shown first
   asset: string | null; // open in the viewer
+  person: number | null; // people: the group of similar faces open (ADR 0017)
 }
 
 function readRoute(): Route {
   const p = new URLSearchParams(window.location.hash.replace(/^#/, ""));
   const h = (k: string) => (/^[0-9a-f]+$/.test(p.get(k) ?? "") ? p.get(k) : null);
   const view = VIEWS.find((v) => v === p.get("view")) ?? "timeline";
-  return { view, group: h("group"), asset: h("asset") };
+  const person = /^[0-9]+$/.test(p.get("pgroup") ?? "") ? Number(p.get("pgroup")) : null;
+  return { view, group: h("group"), asset: h("asset"), person };
 }
 
 function writeRoute(r: Route) {
@@ -31,6 +34,7 @@ function writeRoute(r: Route) {
   if (r.view !== "timeline") p.set("view", r.view);
   if (r.group) p.set("group", r.group);
   if (r.asset) p.set("asset", r.asset);
+  if (r.person !== null && r.view === "people") p.set("pgroup", String(r.person));
   const s = p.toString();
   if (s) window.location.hash = s;
   else history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -125,6 +129,13 @@ export function App() {
             onClick={() => navigate({ view: "duplicates", group: null })}
           >
             Duplicates{summary ? ` (${count(summary.dup_groups)})` : ""}
+          </button>
+          <button
+            className={route.view === "people" ? "on" : ""}
+            title="Faces that look alike, grouped in a tree (ADR 0017)"
+            onClick={() => navigate({ view: "people", group: null, person: null })}
+          >
+            People
           </button>
           {queue && (pending > 0 || queue.recent.length > 0) && (
             <button
@@ -338,6 +349,8 @@ export function App() {
         <main className="main">
           {route.view === "duplicates" ? (
             <Duplicates focus={route.group} onOpen={go} onChanged={changed} />
+          ) : route.view === "people" ? (
+            <People group={route.person} onGroup={(person) => navigate({ person })} onOpen={go} />
           ) : route.view === "restorations" ? (
             <RestoreQueue overview={queue} onOpen={go} onChanged={() => setQueueStamp((n) => n + 1)} />
           ) : days ? (
