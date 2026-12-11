@@ -17,15 +17,14 @@ import time
 import zipfile
 from dataclasses import asdict, dataclass, field
 
-from .models import DETECTOR, FACE_MODEL, MODELS, RECOGNIZER, REF_DICT, REF_MODEL, ModelDir, ModelError
+from .enhance import (BUILT_IN, MODULES, SCALES, OptionsError, Run, Step, chain_order, dump_steps, module,
+                      parse_steps)
+from .enhance import MAX_DEBLUR_MEGAPIXELS, MAX_DEBLUR_PASSES, MAX_SR_MEGAPIXELS  # noqa: F401  (memento's API reads them here)
+from .models import DETECTOR, MODELS, RECOGNIZER, REF_DICT, REF_MODEL, ModelDir, ModelError
 
-SCALES = (1, 2, 4)
-MAX_SR_MEGAPIXELS = 2.5      # input size for super-resolution: x4 of 2.5 MP is 40 MP, about 0.5 GB while blending
-MAX_DEBLUR_MEGAPIXELS = 16.0 # motion deblur at the original size: about 1 min on a Mac with CoreML (ADR 0018)
 MAX_MEGAPIXELS = 40.0        # any input (faces only)
 DEBLUR_OVERLAP = 64          # long smears need more context at the tile borders than enlarging does
 DEBLUR_CACHE = 6             # deblurred pictures kept in memory (one per pass), reused by the next runs of a photo
-MAX_DEBLUR_PASSES = 3        # a second pass can sharpen more; a third rarely helps (ADR 0018)
 JPEG_QUALITY = 95
 
 PROVIDERS = {
@@ -37,10 +36,6 @@ PROVIDERS = {
 
 
 log = logging.getLogger("memento.restore")
-
-
-class OptionsError(ValueError):
-    """The requested combination of model, scale and faces is not valid."""
 
 
 class Cancelled(Exception):
@@ -119,6 +114,9 @@ class Progress:
 
 @dataclass(frozen=True)
 class Options:
+    """What a run does. The fields spell the built-in modules (restore/enhance.py) as memento always has, in the API,
+    in res_jobs and on the wire; steps() gives the run as ordered steps of enhancement modules (ADR 0025), and
+    'extra' holds the steps of any other module."""
     model: str | None = "general-x4v3"   # super-resolution model, or None for faces only
     scale: int = 2                        # final size against the original: 1, 2 or 4
     faces: bool = False                   # restore faces after super-resolution
@@ -126,6 +124,18 @@ class Options:
     deblur: str | None = None             # motion-deblur model run first, at the original size (ADR 0018)
     deblur_passes: int = 1                # times the deblur model runs, each on the previous result
     provider: str | None = None           # "cpu", "coreml", "cuda", or None: the worker's default (ADR 0023)
+    extra: tuple = ()                     # Steps of the other enhancement modules (ADR 0025)
+
+    def steps(self):
+        """The run as steps, in chain order: deblur, the other fixes, enlarge, faces."""
+        out = list(self.extra)
+        if self.deblur:
+            out.append(Step.of("deblur", model=self.deblur, passes=self.deblur_passes))
+        if self.model:
+            out.append(Step.of("enlarge", model=self.model, scale=self.scale))
+        if self.faces:
+            out.append(Step.of("faces", references=bool(self.references)))
+        return chain_order(out)
 
     def validate(self):
         if self.provider is not None and self.provider not in PROVIDERS:
@@ -134,35 +144,35 @@ class Options:
             raise OptionsError("references are used when restoring faces")
         if self.scale not in SCALES:
             raise OptionsError("scale must be one of %s" % ", ".join(map(str, SCALES)))
-        if self.deblur is not None:
-            info = MODELS.get(self.deblur)
-            if info is None or info.kind != "deblur":
-                raise OptionsError("unknown motion-deblur model %r" % self.deblur)
-        if not 1 <= self.deblur_passes <= MAX_DEBLUR_PASSES:
-            raise OptionsError("motion deblur runs 1 to %d times" % MAX_DEBLUR_PASSES)
         if self.deblur_passes > 1 and not self.deblur:
             raise OptionsError("passes are for motion deblur")
+        for s in self.extra:
+            if s.id in BUILT_IN:
+                raise OptionsError("%s is spelled with its own options" % s.id)
+        if len({s.id for s in self.extra}) != len(self.extra):
+            raise OptionsError("a module appears twice")
         if self.model is None:
-            if not self.faces and not self.deblur:
+            if not self.faces and not self.deblur and not self.extra:
                 raise OptionsError("choose motion deblur, a super-resolution model, faces, or several")
             if self.scale != 1:
                 raise OptionsError("without a super-resolution model the scale is 1")
-            return self
-        info = MODELS.get(self.model)
-        if info is None or info.kind != "sr":
-            raise OptionsError("unknown super-resolution model %r" % self.model)
-        if self.scale > info.scale:
-            raise OptionsError("%s enlarges up to x%d" % (info.label, info.scale))
+        for s in self.steps():
+            module(s.id).normalize(s)
         return self
 
     def to_params(self):
+        """Query parameters for the worker: the built-in fields (read by every worker) and the steps (ADR 0025)."""
         return {"model": self.model or "", "scale": str(self.scale), "faces": "1" if self.faces else "0",
                 "references": "1" if self.references else "0", "deblur": self.deblur or "",
-                "deblur_passes": str(self.deblur_passes), "provider": self.provider or ""}
+                "deblur_passes": str(self.deblur_passes), "provider": self.provider or "",
+                "steps": dump_steps(self.steps())}
 
     @classmethod
     def from_params(cls, model=None, scale=2, faces=False, references=False, deblur=None, deblur_passes=1,
-                    provider=None):
+                    provider=None, steps=None):
+        """From the worker's query parameters; 'steps' (JSON), when sent, is the run and the rest is ignored."""
+        if steps:
+            return cls.from_steps(parse_steps(steps), provider or None)
         yes = (True, 1, "1", "true", "yes")
         try:
             scale, deblur_passes = int(scale), int(deblur_passes or 1)
@@ -170,6 +180,24 @@ class Options:
             raise OptionsError("scale and passes must be numbers")
         return cls(model or None, scale, faces in yes, references in yes, deblur or None, deblur_passes,
                    provider or None).validate()
+
+    @classmethod
+    def from_steps(cls, steps, provider=None):
+        """From a list of Steps (any order; each module at most once)."""
+        if len({s.id for s in steps}) != len(steps):
+            raise OptionsError("a module appears twice")
+        fields, extra = {"model": None, "scale": 1}, []
+        for s in steps:
+            s = module(s.id).normalize(s)
+            if s.id == "deblur":
+                fields.update(deblur=s.get("model"), deblur_passes=s.get("passes"))
+            elif s.id == "enlarge":
+                fields.update(model=s.get("model"), scale=s.get("scale"))
+            elif s.id == "faces":
+                fields.update(faces=True, references=s.get("references"))
+            else:
+                extra.append(s)
+        return cls(provider=provider, extra=tuple(chain_order(extra)), **fields).validate()
 
 
 @dataclass
@@ -216,11 +244,8 @@ class References:
 
 def check_size(width, height, opts):
     mp = width * height / 1e6
-    if opts.model and mp > MAX_SR_MEGAPIXELS:
-        raise OptionsError("%.1f MP is too large to enlarge (up to %.1f MP); it does not need it either"
-                           % (mp, MAX_SR_MEGAPIXELS))
-    if opts.deblur and mp > MAX_DEBLUR_MEGAPIXELS:
-        raise OptionsError("%.1f MP is too large for motion deblur (up to %.0f MP)" % (mp, MAX_DEBLUR_MEGAPIXELS))
+    for s in opts.steps():
+        module(s.id).check_size(width, height, s)
     if mp > MAX_MEGAPIXELS:
         raise OptionsError("%.0f MP is too large (up to %.0f MP)" % (mp, MAX_MEGAPIXELS))
 
@@ -597,32 +622,17 @@ class Restorer:
         w, h = im.size
         check_size(w, h, opts)
         tune = self.tuning.values()                 # read for every run: a change applies to the next one
-        guard_with = self.tuning.guard()
-        prov = opts.provider
+        run = Run(self, progress, opts.provider, tune, self.tuning.guard(), references)
         rgb = np.asarray(im)
-        if opts.deblur:
-            rgb = self.deblur(rgb, opts.deblur, progress, opts.deblur_passes, prov, tune["deblur_overlap"],
-                              guard_with)
-        source = rgb             # what the reference model sees: the picture before enlarging (deblurred or not)
-        if opts.model:
-            progress.set("loading model")
-            sess = self._session(opts.model, prov, progress)
-            progress.check()
-            rgb = Upscaler(sess, tune["sr_overlap"], guard_with=guard_with)(rgb, progress)
-            if rgb.shape[1] != w * opts.scale:
-                rgb = np.asarray(Image.fromarray(rgb).resize((w * opts.scale, h * opts.scale), Image.LANCZOS))
-        n = n_refs = 0
-        if opts.faces:
-            targets, ref_model = (self.reference_targets(references, opts.scale, progress, prov) if opts.references
-                                  else ((), None))
-            progress.set("loading face model")
-            fr = FaceRestorer(self._session(FACE_MODEL, prov, progress), self.models.path(DETECTOR),
-                              min_face=tune["min_face"])
-            progress.set("finding faces")
-            rgb, n, n_refs = fr(rgb, enlarged=opts.scale, progress=progress, targets=targets,
-                                reference_model=ref_model, source=source)
+        for step in opts.steps():                   # chain order (ADR 0025)
+            mod = MODULES[step.id]
+            if mod.stage != "fix" and run.source is None:
+                run.source = rgb  # what the reference model sees: the picture before enlarging (fixed, not enlarged)
+            rgb = mod.apply(run, rgb, step)
         progress.set("saving")
-        return Image.fromarray(rgb), {"faces": n, "faces_with_references": n_refs, "provider": self.used(prov)}
+        return Image.fromarray(rgb), {"faces": run.counts.get("faces", 0),
+                                      "faces_with_references": run.counts.get("faces_with_references", 0),
+                                      "provider": self.used(opts.provider)}
 
 
 def encode_png(im):
@@ -640,10 +650,12 @@ def decode(data):
 
 
 def describe_options(opts):
-    d = "%s%s" % (opts.deblur, " x%d passes" % opts.deblur_passes if opts.deblur_passes > 1 else "")
-    first = d + " + " if opts.deblur else ""
+    """Short text of a run for logs and the queue, e.g. "nafnet-reds + general-x4v3 x2 + faces"."""
+    fixes = [module(s.id).describe_step(s) for s in opts.steps() if module(s.id).stage == "fix"]
+    first = " + ".join(fixes)
     if not opts.model and not opts.faces:
-        return "%s only" % d
+        return "%s only" % first
+    first = first + " + " if first else ""
     return "%s%s%s%s%s" % (first, opts.model or "faces only", " x%d" % opts.scale if opts.model else "",
                            " + faces" if opts.faces and opts.model else "",
                            " with references" if opts.references else "")
@@ -662,7 +674,8 @@ class LocalRunner:
     def describe(self):
         r = self.restorer
         return {"where": self.where, "provider": r.backend.provider, "providers": r.backend.providers(),
-                "models": r.models.available(), "downloads": bool(getattr(r.models, "download", False))}
+                "models": r.models.available(), "downloads": bool(getattr(r.models, "download", False)),
+                "enhancements": {m.id: m.version for m in MODULES.values()}}
 
     def busy(self):
         """True while a restoration runs (the worker restarts for an update only when idle)."""
@@ -748,7 +761,8 @@ class LocalRunner:
             finally:
                 self.current = None
             info = {"seconds": round(time.perf_counter() - t, 2), **counts, "width": out.width,
-                    "height": out.height, "options": asdict(opts)}
+                    "height": out.height, "options": asdict(opts),
+                    "steps": [s.as_dict() for s in opts.steps()]}
             log.info("restore %s: done in %.1f s, %dx%d", label, info["seconds"], out.width, out.height)
             return buf.getvalue(), info
 
@@ -917,6 +931,13 @@ class WorkerClient:
             raise WorkerError("the worker does not know motion deblur yet: update memento on the worker")
         if opts.provider and echo.get("provider") != opts.provider:
             raise WorkerError("the worker cannot choose CPU or CoreML per run yet: update memento on the worker")
+        if opts.extra:
+            # a worker older than ADR 0025 reads only the built-in fields: its result would miss the other modules
+            done = [s.get("id") for s in info.get("steps") or []]
+            missing = [s.id for s in opts.steps() if s.id not in done]
+            if missing:
+                raise WorkerError("the worker does not know %s yet: update memento on the worker"
+                                  % ", ".join(missing))
         return body, info
 
 

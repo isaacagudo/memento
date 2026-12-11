@@ -92,7 +92,9 @@ about 420 MB) into `~/memento-models` and checks each file's SHA-256. Then start
 download itself on first start) and `memento serve --worker http://<that ip>:8766`. With `--follow main` the worker
 keeps itself up to date from this repository, downloads the models it lacks the first time a run needs them, and
 memento's Restorations page can update or restart it and change its settings; each run can choose CPU or CoreML
-([ADR 0023](docs/adr/0023-worker-updates-itself.md)). Restoring faces with references
+([ADR 0023](docs/adr/0023-worker-updates-itself.md)). Each improvement (motion deblur, enlarging, faces) is an
+enhancement module and a run an ordered list of them, so new ones plug into the same chain
+([ADR 0025](docs/adr/0025-enhancement-modules.md)). Restoring faces with references
 needs `memento models get dmdnet` too (380 MB, non-commercial licence); removing motion blur, `memento models get
 nafnet-reds` (137 MB, MIT). See [docs/features/restore.md](docs/features/restore.md).
 

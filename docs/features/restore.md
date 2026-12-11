@@ -4,7 +4,8 @@ Milestone: M7 (optional extra, independent of M2–M6). Decisions: [ADR 0013](..
 [ADR 0018](../adr/0018-motion-deblur-before-enlarging.md) (motion deblur), [ADR 0022](../adr/0022-photos-that-need-improvement-from-musiq.md)
 (deblur ticked for photos that need an improvement because they look blurred; first in ADR 0019),
 [ADR 0023](../adr/0023-worker-updates-itself.md) (the worker updates itself, fetches missing models, CPU or CoreML
-per run, live settings).
+per run, live settings), [ADR 0025](../adr/0025-enhancement-modules.md) (a run is an ordered list of enhancement
+modules).
 
 Old, small and noisy photos can be enlarged and their faces restored with local models, one photo at a time, from
 the viewer; photos shaken during a long exposure can have the smear removed first. Each result is a new picture kept by memento; the original is never changed.
@@ -65,10 +66,33 @@ only: download its two `.pth` files by hand and pass their folder with `--nafnet
 The "Correct motion blur first" tick is off by default, and on for a photo in the *Needs improvement* queue
 whose likely reason is *blurred*: see [vision.md](vision.md).
 
+## Enhancement modules (ADR 0025)
+
+Every improvement of a photo is a module, and a run is an ordered list of its steps (a module and its parameters).
+The modules live in `memento/restore/enhance.py`; each declares its stage, its parameters (with defaults, for the
+panel and the checks), the models it needs, the largest picture it takes, when to suggest it for a photo, and how to
+apply it. Steps run in chain order, whatever order they were asked in:
+
+| Stage | Modules | Picture |
+| --- | --- | --- |
+| (memento) | rotation chosen in the viewer ([ADR 0014](../adr/0014-rotation-stored-as-a-decision.md)) | turned |
+| `fix` | `deblur` (`model`, `passes`); later colour, burnt skies, … | original size |
+| `enlarge` | `enlarge` (`model`, `scale`) | enlarged |
+| `faces` | `faces` (`references`) | as enlarged |
+
+Each module appears at most once in a run. The run keeps its steps with each module's version (`res_jobs.steps`),
+so it can be explained and made again. A new improvement is a new module class and its models; the worker, the API
+and memento.db need no new parameter or column.
+
+The fields the viewer sends (`model`, `scale`, `faces`, `references`, `deblur`, `deblur_passes`) still spell the
+three built-in modules, and memento keeps writing their columns: the two forms are the same run.
+
 ## How it works
 
-1. The viewer posts `{model, scale, faces, references, deblur, deblur_passes}`; memento records a queued run in `res_jobs`, with
-   the references chosen at that moment when `references` is on.
+1. The viewer posts `{model, scale, faces, references, deblur, deblur_passes}`, or the same run as
+   `{steps: [{"id": "deblur", "params": {"model": "nafnet-reds", "passes": 1}}, {"id": "enlarge", …}]}`; memento
+   records a queued run in `res_jobs`, with its steps and, when `references` is on, the references chosen at that
+   moment.
 2. One background thread takes runs in order. It reads a copy of the picture (a file on disk, or an archive member
    streamed in memory), decodes it upright (RAW files give their largest embedded JPEG) and sends it as PNG to the
    runner.
@@ -97,7 +121,7 @@ start when it is back; memento asks again every 10 s. A run cut short because th
 
 | Table (memento.db) | Holds |
 | --- | --- |
-| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation, refs, deblur, deblur_passes, provider)` | One row per run (`refs`: `{face: [references]}` when restored with references; `deblur`: the motion-deblur model, or NULL, and its passes; `provider`: cpu or coreml asked for the run, NULL for the worker's default; `runner` ends with the provider really used) |
+| `res_jobs(id, hash, model, scale, faces, status, error, created, finished, seconds, n_faces, width, height, file, runner, rotation, refs, deblur, deblur_passes, provider, steps)` | One row per run (`refs`: `{face: [references]}` when restored with references; `deblur`: the motion-deblur model, or NULL, and its passes; `provider`: cpu or coreml asked for the run, NULL for the worker's default; `runner` ends with the provider really used; `steps`: JSON `[{"id", "v", "params"}]`, the run as enhancement modules in chain order, NULL on runs made before ADR 0025) |
 
 ## Where the models run
 
@@ -187,14 +211,17 @@ and, on a terminal, offers the download when the folder is empty.
 Copy `~/.config/memento/worker-token` from the worker machine to the same path on the memento machine (or point
 `--worker-token-file` at it).
 
-**API:** `GET /api/restore` (available, where, models), `GET|POST /api/assets/<hash>/restorations`,
+**API:** `GET /api/restore` (available, where, models, `enhancements`: the modules with their parameters),
+`GET|POST /api/assets/<hash>/restorations` (a run shows its `steps`; a new one takes the fields or `steps`),
 `GET /api/restorations[?recent=20]` (every photo's runs: `active`, pending in run order, and `recent`, finished),
 `GET /api/restorations/<id>/image[?v=<created ms>][&download=true]` (cached by the browser only with `v`, because
 run ids start again in every memento.db), `DELETE /api/restorations/<id>` (cancels a queued run or
 deletes a finished one), `POST /api/restorations/<id>/stop`, and `only=restored` on the timeline lists. The worker:
-`GET /health`, `GET /progress`, `POST /cancel`, `POST /restore?model=&scale=&faces=&references=&deblur=&deblur_passes=&provider=` with the PNG
-as the body (the answer's `X-Memento-Info` echoes the options; memento refuses a deblurred run, or one that asked for
-a provider, from a worker that does not), or with references a zip of the picture, the references and their points
+`GET /health` (with the modules and versions it knows), `GET /progress`, `POST /cancel`,
+`POST /restore?model=&scale=&faces=&references=&deblur=&deblur_passes=&provider=&steps=` with the PNG
+as the body (`steps`, JSON, wins over the other parameters when sent; the answer's `X-Memento-Info` echoes the
+options and the steps run; memento refuses a deblurred run, one that asked for a provider, or one with a module
+other than the built-in three, from a worker that does not), or with references a zip of the picture, the references and their points
 (409 when stopped; 503 with `restarting` while it restarts), `GET|POST /update` (`{"branch": …}` to follow another
 one), `POST /restart`, `GET|PUT /tuning` (`{"values": {name: value or null}}`), all with
 `Authorization: Bearer <token>`. memento relays them as `GET /api/worker`, `POST /api/worker/update`,

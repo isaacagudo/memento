@@ -24,6 +24,7 @@ from .. import db as mdb
 from ..engines import autorotate, catalog, duplicates, people, preview, quality, rotations, tags, vision
 from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
+from ..restore import enhance
 from ..restore import models as restore_models
 from ..restore.engine import (MAX_DEBLUR_MEGAPIXELS, MAX_DEBLUR_PASSES, MAX_SR_MEGAPIXELS, Options, OptionsError,
                               WorkerError)
@@ -398,6 +399,7 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         out["max_megapixels"] = MAX_SR_MEGAPIXELS
         out["max_deblur_megapixels"] = MAX_DEBLUR_MEGAPIXELS
         out["max_deblur_passes"] = MAX_DEBLUR_PASSES
+        out["enhancements"] = enhance.describe()        # the modules a run is made of, in chain order (ADR 0025)
         out["seconds_per_megapixel"] = restorations.speeds(store.con())
         return out
 
@@ -410,14 +412,21 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
     @app.post("/api/assets/{h}/restorations", status_code=201)
     def restoration_new(h: str, model: Optional[str] = Body(None), scale: int = Body(2), faces: bool = Body(False),
                         references: bool = Body(False), deblur: Optional[str] = Body(None),
-                        deblur_passes: int = Body(1), provider: Optional[str] = Body(None)):
+                        deblur_passes: int = Body(1), provider: Optional[str] = Body(None),
+                        steps: Optional[list] = Body(None)):
         """Queue a restoration run: motion deblur first (ADR 0018), a super-resolution model, the final scale
         (1, 2, 4) and/or face restoration; references: faces with references chosen are restored with them
-        (ADR 0016); provider: cpu or coreml for this run, null for the worker's default (ADR 0023)."""
+        (ADR 0016); provider: cpu or coreml for this run, null for the worker's default (ADR 0023). Or the run as
+        steps of enhancement modules, [{"id": "deblur", "params": {...}}, ...] (ADR 0025), which then replace the
+        other fields."""
         check_hash(h)
         try:
-            return restorations.submit(store.con(), h, Options(model or None, scale, faces, references,
-                                                               deblur or None, deblur_passes, provider or None))
+            if steps is not None:
+                opts = Options.from_steps(enhance.parse_steps(steps), provider or None)
+            else:
+                opts = Options(model or None, scale, faces, references, deblur or None, deblur_passes,
+                               provider or None)
+            return restorations.submit(store.con(), h, opts)
         except OptionsError as err:
             raise HTTPException(400, str(err))
         except LookupError as err:
