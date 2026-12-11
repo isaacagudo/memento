@@ -21,7 +21,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
 from .. import db as mdb
-from ..engines import autorotate, catalog, duplicates, people, preview, quality, rotations, tags, vision
+from ..engines import autorotate, catalog, duplicates, people, preview, quality, rotations, search, tags, vision
 from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
@@ -55,16 +55,18 @@ class Store:
 
 
 def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restorations=None, faces=None, rotator=None,
-               scanner=None):
+               scanner=None, searcher=None):
     """restorations: the queue of restoration runs (engines/restorations.py); None: restoration not set up.
     faces: the face index (engines/faces.py); rotator: automatic rotation (engines/autorotate.py); by default both
-    use the restorations' runner. scanner: the People scan (engines/people.py), on the face index."""
+    use the restorations' runner. scanner: the People scan (engines/people.py), on the face index. searcher: reads
+    searches (engines/search.py, ADR 0024); by default on the restorations' runner."""
     token = token or secrets.token_urlsafe(18)
     store = Store(db_path)
     restorations = restorations or Restorations(store.db_path)
     faces = faces or FaceIndex(store.db_path, restorations.runner, restorations.unavailable)
     rotator = rotator or autorotate.AutoRotator(store.db_path, restorations.runner, restorations.unavailable)
     scanner = scanner or people.Scanner(store.db_path, faces, restorations.unavailable)
+    searcher = searcher or search.Searcher(runner=restorations.runner)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -122,6 +124,41 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
         out["vision"] = vision.summary(store.con())
         out["quality"] = quality.summary(store.con())
         out["autorotate"] = autorotate.summary(store.con())
+        out["search"] = dict(search.summary(store.con()), where=searcher.where())
+        return out
+
+    @app.get("/api/search")
+    def find(q: str = Query("", max_length=300), ignore: str = "", person: Optional[int] = None,
+             order: str = Query("relevance", pattern="^(relevance|date)$"), offset: int = Query(0, ge=0),
+             limit: int = Query(200, ge=1, le=1000), kind: Optional[str] = None, camera: Optional[str] = None,
+             source: Optional[int] = None, only: Optional[str] = None, nonpersonal: bool = False,
+             hide_versions: bool = False):
+        """Photos and videos that match a sentence (ADR 0024), under the timeline filters: the filters understood
+        in it (chips; ignore=c0,c1 puts their words back), and the results, best first or by date."""
+        if not q.strip():
+            raise HTTPException(400, "give a sentence: q=")
+        f = filters(kind, camera, source, only, nonpersonal, hide_versions)
+        skip = tuple(x for x in ignore.split(",") if x)
+        try:
+            return search.search(store.con(), searcher, q, f, person=person, ignore=skip, order=order,
+                                 offset=offset, limit=limit)
+        except search.SearchUnavailable as err:
+            raise HTTPException(503, str(err))
+        except Exception as err:  # noqa: BLE001  the worker or the model: a message for the interface
+            if type(err).__name__ in ("WorkerError", "ModelError"):
+                raise HTTPException(502, str(err))
+            raise
+
+    @app.get("/api/assets/{h}/similar")
+    def similar(h: str, offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=1000),
+                kind: Optional[str] = None, camera: Optional[str] = None, source: Optional[int] = None,
+                only: Optional[str] = None, nonpersonal: bool = False, hide_versions: bool = False):
+        """Photos and videos whose picture looks like this one's, most alike first (ADR 0024)."""
+        check_hash(h)
+        out = search.similar(store.con(), searcher, h, filters(kind, camera, source, only, nonpersonal,
+                                                                hide_versions), offset, limit)
+        if out is None:
+            raise HTTPException(404, "this asset is not indexed for search yet: memento search --index")
         return out
 
     @app.get("/api/days")

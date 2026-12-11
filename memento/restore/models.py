@@ -28,7 +28,8 @@ class ModelInfo:
     kind: str          # "deblur" (motion deblur, same size), "sr" (super-resolution), "face" (face restoration),
                        # "face-refs" (face restoration with
                        # references of the same person) and its "refs-dict", "detector" or "recognizer";
-                       # "clip", "clip-text", "clip-tokenizer" (photo analysis, ADR 0012); "quality" (ADR 0022)
+                       # "clip", "clip-text", "clip-tokenizer" (photo analysis, ADR 0012); "quality" (ADR 0022);
+                       # "search", "search-text", "search-tokenizer" (scene search, ADR 0024)
     file: str          # path inside the models folder
     sha256: str
     label: str
@@ -109,6 +110,19 @@ MODELS = {m.id: m for m in (
     ModelInfo(MUSIQ_FILE_ID, "quality", "MUSIQ_koniq.onnx", MUSIQ_SHA256,
               "MUSIQ (KonIQ-10k)", "Apache-2.0", note="rates each photo's technical quality: weak photos (ADR 0022)",
               accelerate=False, size=109_615_872, recommended=False),
+    # SigLIP 2 B/16 at 224 px (Google, big_vision, Apache-2.0), exported to ONNX by scripts/export_search_model.py:
+    # scene search in any language (ADR 0024). The text tower keeps its vocabulary table in float16.
+    ModelInfo("siglip2-b16", "search", "SigLIP2-B16-224_visual.onnx",
+              "643f312d44608ed499609efa7868368b3babca4c1539263372b628b054e162be",
+              "SigLIP 2 B/16 image encoder", "Apache-2.0", note="finds photos from a sentence, in any language "
+              "(ADR 0024)", size=371_678_150, recommended=False, needs=("siglip2-b16-text", "siglip2-b16-tokenizer")),
+    ModelInfo("siglip2-b16-text", "search-text", "SigLIP2-B16-224_textual.onnx",
+              "fba1ea1c91f361047dc4c2780b398a9e31c7dea56e45afbbe4d023c0444c1bf8",
+              "SigLIP 2 B/16 text encoder", "Apache-2.0", note="reads each search, where memento serve runs",
+              size=736_129_599, recommended=False, needs=("siglip2-b16-tokenizer",)),
+    ModelInfo("siglip2-b16-tokenizer", "search-tokenizer", "SigLIP2-B16-224_tokenizer.json",
+              "796a32cedbafda0aa9d802a5852b70635e7837619033be05e260912e3266664f", "Gemma tokenizer (SigLIP 2)",
+              "Apache-2.0", note="splits a search into tokens", size=34_361_883, recommended=False),
 )}
 
 FACE_MODEL, DETECTOR, RECOGNIZER = "codeformer", "yunet", "sface"
@@ -116,6 +130,7 @@ DEBLUR_MODEL = "nafnet-reds"      # the default motion-deblur model (ADR 0018)
 REF_MODEL, REF_DICT = "dmdnet", "dmdnet-dict"
 CLIP_VISUAL, CLIP_TEXT, CLIP_TOKENIZER = "clip-b32", "clip-b32-text", "clip-b32-tokenizer"
 MUSIQ_MODEL = MUSIQ_FILE_ID
+SEARCH_VISUAL, SEARCH_TEXT, SEARCH_TOKENIZER = "siglip2-b16", "siglip2-b16-text", "siglip2-b16-tokenizer"
 
 
 class ModelError(Exception):

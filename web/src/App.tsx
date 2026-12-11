@@ -1,6 +1,6 @@
-// memento's home screen: filters on top, the problems inbox and sources on the left, the timeline (or the near
-// duplicates) in the middle, and the viewer over it. The view and the open asset live in the URL hash
-// (#view=duplicates&group=<hash>&asset=<hash>).
+// memento's home screen: filters and the search box on top, the problems inbox and sources on the left, the
+// timeline (or the near duplicates, People, a search) in the middle, and the viewer over it. The view and the open
+// asset live in the URL hash (#view=duplicates&group=<hash>&asset=<hash>, #view=search&q=…).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, Days, faceUrl, Filters, Item, NO_FILTERS, Picking, Queue, RestoreOverview, Summary } from "./api";
@@ -10,12 +10,13 @@ import { Duplicates } from "./Duplicates";
 import { People } from "./People";
 import { restoreStatus } from "./Restore";
 import { RestoreQueue } from "./RestoreQueue";
+import { Search, SearchRoute } from "./Search";
 import { Timeline } from "./Timeline";
 import { Viewer } from "./Viewer";
 
-type View = "timeline" | "duplicates" | "restorations" | "people";
-const VIEWS: View[] = ["timeline", "duplicates", "restorations", "people"];
-interface Route {
+type View = "timeline" | "duplicates" | "restorations" | "people" | "search";
+const VIEWS: View[] = ["timeline", "duplicates", "restorations", "people", "search"];
+interface Route extends SearchRoute {
   view: View;
   group: string | null; // duplicates: the asset whose group is shown first
   asset: string | null; // open in the viewer
@@ -27,7 +28,9 @@ function readRoute(): Route {
   const h = (k: string) => (/^[0-9a-f]+$/.test(p.get(k) ?? "") ? p.get(k) : null);
   const view = VIEWS.find((v) => v === p.get("view")) ?? "timeline";
   const person = /^[0-9]+$/.test(p.get("pgroup") ?? "") ? Number(p.get("pgroup")) : null;
-  return { view, group: h("group"), asset: h("asset"), person };
+  const ignore = (p.get("ignore") ?? "").split(",").filter((x) => /^c[0-9]+$/.test(x));
+  const order = p.get("order") === "date" ? "date" : "relevance";
+  return { view, group: h("group"), asset: h("asset"), person, q: p.get("q") ?? "", ignore, similar: h("similar"), order };
 }
 
 function writeRoute(r: Route) {
@@ -36,6 +39,12 @@ function writeRoute(r: Route) {
   if (r.group) p.set("group", r.group);
   if (r.asset) p.set("asset", r.asset);
   if (r.person !== null && r.view === "people") p.set("pgroup", String(r.person));
+  if (r.view === "search") {
+    if (r.similar) p.set("similar", r.similar);
+    else if (r.q) p.set("q", r.q);
+    if (r.ignore.length && !r.similar) p.set("ignore", r.ignore.join(","));
+    if (r.order === "date" && !r.similar) p.set("order", "date");
+  }
   const s = p.toString();
   if (s) window.location.hash = s;
   else history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -53,6 +62,9 @@ export function App() {
   const [queue, setQueue] = useState<RestoreOverview | null>(null); // every photo's restoration runs
   const [queueStamp, setQueueStamp] = useState(0); // bumped to read the runs again
   const [picking, setPicking] = useState<Picking | null>(null); // choosing references for a face (ADR 0015)
+  const [sequence, setSequence] = useState<string[]>([]); // search results: the viewer's arrows follow them
+  const [typed, setTyped] = useState(route.q); // the search box
+  useEffect(() => setTyped(route.view === "search" && !route.similar ? route.q : ""), [route.view, route.q, route.similar]);
   const open = route.asset;
   const pending = queue?.active.length ?? 0;
   // with a model worker the Restorations page is always reachable: it holds the worker's updates (ADR 0023)
@@ -104,6 +116,11 @@ export function App() {
   const go = useCallback((h: string | null) => navigate({ asset: h }), [navigate]);
   const close = useCallback(() => go(null), [go]);
   const compare = useCallback((h: string) => navigate({ view: "duplicates", group: h, asset: null }), [navigate]);
+  const findSimilar = useCallback(
+    (h: string) => navigate({ view: "search", similar: h, q: "", ignore: [], asset: null, group: null }),
+    [navigate],
+  );
+  const searchRoute = useCallback((r: Partial<SearchRoute>) => navigate(r), [navigate]);
   const changed = useCallback(() => setStamp((n) => n + 1), []);
   const patch = useCallback((h: string, p: Partial<Item>) => {
     setPatches((all) => {
@@ -156,10 +173,33 @@ export function App() {
             </button>
           )}
         </nav>
+        <form
+          className="searchbox"
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const q = typed.trim();
+            if (q) navigate({ view: "search", q, ignore: [], similar: null, asset: null, group: null });
+          }}
+        >
+          <input
+            type="search"
+            value={typed}
+            placeholder="Search: niños en la playa en verano de 2015"
+            aria-label="Search photos and videos with a sentence"
+            title={
+              summary?.search
+                ? `${count(summary.search.indexed)} of ${count(summary.search.indexable)} photos and videos indexed` +
+                  (summary.search.where ? `; sentences read on ${summary.search.where}` : "; reading sentences is off")
+                : ""
+            }
+            onChange={(e) => setTyped(e.target.value)}
+          />
+        </form>
         {route.view === "timeline" && (
           <span className="muted">{days ? `${count(shown)} of ${count(summary?.total ?? shown)}` : "Loading…"}</span>
         )}
-        {route.view === "timeline" && (
+        {(route.view === "timeline" || route.view === "search") && (
           <div className="filters">
             <label>
               Kind
@@ -358,6 +398,17 @@ export function App() {
             <Duplicates focus={route.group} onOpen={go} onChanged={changed} />
           ) : route.view === "people" ? (
             <People group={route.person} onGroup={(person) => navigate({ person })} onOpen={go} />
+          ) : route.view === "search" ? (
+            <Search
+              route={route}
+              filters={filters}
+              status={summary?.search ?? null}
+              patches={patches}
+              focus={open}
+              onRoute={searchRoute}
+              onOpen={go}
+              onSequence={setSequence}
+            />
           ) : route.view === "restorations" ? (
             <RestoreQueue overview={queue} onOpen={go} onChanged={() => setQueueStamp((n) => n + 1)} />
           ) : days ? (
@@ -376,6 +427,8 @@ export function App() {
           onClose={close}
           onGo={go}
           onCompare={compare}
+          onSimilar={summary?.search.indexed ? findSimilar : undefined}
+          sequence={route.view === "search" ? sequence : null}
           onPatch={patch}
           onChanged={changed}
           picking={picking}

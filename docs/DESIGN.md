@@ -60,6 +60,7 @@ every decision is attached to the asset.
 | Place | A named location (bookmark), reusable for geotagging | memento `places` |
 | Export | A run that wrote the clean library, with what went where | memento `exports` |
 | Photo analysis | Per photo: a MUSIQ quality score with the measures behind its reason, and the user's answer on whether it needs an improvement ([ADR 0022](adr/0022-photos-that-need-improvement-from-musiq.md)); a CLIP embedding and its scores against the labels ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)) | memento `vis_quality`, `vis_embeddings`, `vis_text`, `vis_scores` (derived), `vis_marks` (the user's answers), `meta.quality_cutoff` |
+| Scene search | Per asset: a SigLIP 2 vector of its thumbnail; per sentence searched: its vector; the user's cut-offs ([ADR 0024](adr/0024-scene-search-with-siglip2.md)) | memento `vis_embeddings` (model `SigLIP2-B16-224`), `search_texts` (derived), `meta.search_likely`, `meta.search_floor` |
 | Catalog cache | Per asset: timeline date, camera, flags and source machines, rebuilt from the inventory | memento `cat_*` ([ADR 0009](adr/0009-catalog-cache-and-local-server.md)) |
 
 memento keeps its tables in `memento.db` and attaches archivero's database read-only (SQLite `ATTACH ... mode=ro`).
@@ -101,6 +102,8 @@ memento worker --models <folder> --listen <ip> --provider coreml   # on the fast
 memento worker --listen <ip> --provider coreml --follow main   # ... updating itself from the repository (ADR 0023)
 memento quality --worker http://<mac>:8766 [--cutoff 50]   # MUSIQ rating of every photo, numbers only (M6)
 memento analyze --worker http://<mac>:8766   # CLIP scores of every photo, numbers only (M6)
+memento search --index --worker http://<mac>:8766   # SigLIP 2 vector of every thumbnail, for scene search (M6)
+memento search "niños en la playa en 2015"   # what memento read and how many results, numbers only (M6)
 memento autorotate                    # turn sideways photos by their faces, undoable (numbers only)
 memento people --scan [--from 2004 --to 2006]   # every photo's faces, then the tree of similar faces (numbers only)
 memento people --kinds --worker http://<mac>:8766   # CLIP on each face: statues, paintings, animals out (numbers only)
@@ -136,15 +139,18 @@ rotation adds `autorotate` to `/api/summary` and `/api/assets/<hash>`, `PUT /api
 (`POST`, and `/stop`), `/api/people/tree` (`POST`), `/api/people/groups` and `/groups/<id>`, `/api/people/ungrouped`, `/api/people/left-out`,
 and `/api/faces/<id>/path` and `/thumb` (all `GET`) ([ADR 0017](adr/0017-people-tree-of-similar-faces.md)).
 The model worker adds `/api/worker` (`GET`), `/api/worker/update` and `/restart` (`POST`) and `/api/worker/tuning`
-(`PUT`), and `provider` to a run ([ADR 0023](adr/0023-worker-updates-itself.md)).
+(`PUT`), and `provider` to a run ([ADR 0023](adr/0023-worker-updates-itself.md)). Scene search adds `/api/search`
+(`q`, `ignore`, `order`, `person`), `/api/assets/<hash>/similar` and `search` to `/api/summary`, and `model` to the
+worker's `/embed` and `/embed-text` ([ADR 0024](adr/0024-scene-search-with-siglip2.md)).
 
 **Repository layout:** `memento/` (Python package: `api/` with the FastAPI app, `engines/` with the catalog,
-near duplicates, previews, raw tags, restoration runs, faces, people, photo analysis and automatic rotation, `restore/` with the models,
-engine, face analysis, worker, its updates and live settings, `vision/` with CLIP, its labels, MUSIQ's input and what travels to the worker,
+near duplicates, previews, raw tags, restoration runs, faces, people, photo analysis, automatic rotation, scene search
+and the rules that read its sentences, `restore/` with the models,
+engine, face analysis, worker, its updates and live settings, `vision/` with CLIP, its labels, MUSIQ's input, SigLIP 2 and what travels to the worker,
 `plugins/` from M4, `db.py`, `cli.py`), `web/` (React app; `npm run build` writes it into
 `memento/static/`, which the wheel ships), `tests/` (run against an inventory that archivero builds from a small
 tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.py`, the restoration models;
-`export_quality_model.py`, MUSIQ), `docs/`.
+`export_quality_model.py`, MUSIQ; `export_search_model.py`, SigLIP 2), `docs/`.
 
 ## Features
 
@@ -156,6 +162,7 @@ tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.
 | User interface: timeline, viewer, inbox, fixers, map | [features/interface.md](features/interface.md) |
 | Writing metadata and exporting | [features/export.md](features/export.md) |
 | Photo analysis: weak photos, subjects, similar pictures (optional, local CLIP) | [features/vision.md](features/vision.md) |
+| Scene search: find photos from a sentence in any language, dates read exactly, similar photos (optional, local SigLIP 2) | [features/search.md](features/search.md) |
 | Photo restoration: enlarge old photos and restore faces from the viewer (optional, local models) | [features/restore.md](features/restore.md) |
 | Faces of a photo, the important ones, and references of the same person to restore them | [features/faces.md](features/faces.md) |
 | People: every photo's faces grouped in a tree of similar faces, with why each face is there | [features/people.md](features/people.md) |
@@ -168,7 +175,8 @@ tree), `scripts/` (`demo_library.py`, a demo collection; `export_restore_models.
 - Location services are off by default; when enabled, only a small copy without metadata is sent, with faces
   blurred locally first ([ADR 0006](adr/0006-location-plugins.md)).
 - Photo analysis runs on local model files; the optional model worker listens only on a private interface with a
-  token; thumbnails travel to it for CLIP ([ADR 0012](adr/0012-local-photo-analysis-with-clip.md)) and previews of
+  token; thumbnails travel to it for CLIP ([ADR 0012](adr/0012-local-photo-analysis-with-clip.md)) and SigLIP 2, with
+  the words of a search ([ADR 0024](adr/0024-scene-search-with-siglip2.md)), and previews of
   at most 1024 px for MUSIQ ([ADR 0022](adr/0022-photos-that-need-improvement-from-musiq.md)), and it keeps nothing.
 - Restoration sends one decoded photo at a time to that worker, which keeps nothing; results are new files in
   `<memento.db>.restored/` ([ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)).
@@ -204,7 +212,9 @@ before any fix is possible.
    cut-off, the likely reason from plain measures, and motion deblur ticked for blurred photos
    ([ADR 0022](adr/0022-photos-that-need-improvement-from-musiq.md)). Also done:
    sideways photos turned automatically from their faces, each turn undoable, with the *Turned by faces* and *Check
-   rotation* queues ([ADR 0021](adr/0021-automatic-rotation-from-faces.md)).
+   rotation* queues ([ADR 0021](adr/0021-automatic-rotation-from-faces.md)). Also done: scene search, a search box
+   that reads dates and kinds as chips and ranks the rest with SigLIP 2, and similar photos from the viewer
+   ([features/search.md](features/search.md), [ADR 0024](adr/0024-scene-search-with-siglip2.md)).
 8. **M7 — Photo restoration** (optional extra, independent of M2–M6): from the viewer, enlarge a photo with a choice
    of models and restore its faces, optionally removing motion blur first
    ([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)), on the model worker or locally; results are compared side by side and kept as

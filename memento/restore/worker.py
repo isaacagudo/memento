@@ -218,9 +218,20 @@ def create_worker_app(runner, token, control=None):
             raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
         return {"votes": votes, "errors": errors}
 
+    def default_model():
+        from ..vision import labels
+        return labels.MODEL
+
+    def encoder_name(model):
+        from ..vision import labels, siglip
+        if model in ("", labels.MODEL, siglip.MODEL):
+            return model or labels.MODEL
+        raise HTTPException(400, "unknown embedding model %r" % model)
+
     @app.post("/embed")
-    async def embed(request: Request):
-        """CLIP embeddings of a zip of pictures (photo analysis, ADR 0012). Kept nowhere."""
+    async def embed(request: Request, model: str = ""):
+        """Embeddings of a zip of pictures: CLIP for photo analysis (ADR 0012, the default) or SigLIP 2 for scene
+        search (ADR 0024, model=SigLIP2-B16-224). Kept nowhere."""
         from ..vision.wire import pack_vectors, unpack_pictures
 
         body = await request.body()
@@ -232,10 +243,14 @@ def create_worker_app(runner, token, control=None):
             raise HTTPException(400, str(err))
         try:
             from starlette.concurrency import run_in_threadpool
-            vecs, errors = await run_in_threadpool(runner.embed, blobs)
+            name = encoder_name(model)
+            args = (blobs,) if name == default_model() else (blobs, name)
+            vecs, errors = await run_in_threadpool(runner.embed, *args)
+        except HTTPException:
+            raise
         except Exception as err:  # noqa: BLE001  a missing model, reported to memento
             raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
-        return pack_vectors(vecs, errors=errors)
+        return pack_vectors(vecs, errors=errors, model=name)
 
     @app.post("/quality")
     async def quality(request: Request):
@@ -257,8 +272,8 @@ def create_worker_app(runner, token, control=None):
         return {"scores": scores, "errors": errors}
 
     @app.post("/embed-text")
-    async def embed_text(request: Request):
-        """CLIP embeddings of the labels' prompts: {"prompts": [...]}."""
+    async def embed_text(request: Request, model: str = ""):
+        """Text embeddings, {"prompts": [...]}: CLIP for the labels' prompts (the default), SigLIP 2 for searches."""
         from ..vision.wire import pack_vectors
 
         try:
@@ -270,10 +285,14 @@ def create_worker_app(runner, token, control=None):
             raise HTTPException(400, 'send {"prompts": [up to 1000 short strings]}')
         try:
             from starlette.concurrency import run_in_threadpool
-            vecs = await run_in_threadpool(runner.embed_text, prompts)
+            name = encoder_name(model)
+            args = (prompts,) if name == default_model() else (prompts, name)
+            vecs = await run_in_threadpool(runner.embed_text, *args)
+        except HTTPException:
+            raise
         except Exception as err:  # noqa: BLE001
             raise HTTPException(500, "%s: %s" % (type(err).__name__, err))
-        return pack_vectors(vecs)
+        return pack_vectors(vecs, model=name)
 
     @app.post("/restore")
     async def restore(request: Request, model: str = "", scale: int = 2, faces: str = "0", references: str = "0",

@@ -41,6 +41,48 @@ export interface Summary {
   vision: VisionSummary;
   quality: QualitySummary;
   autorotate: AutoRotateSummary;
+  search: SearchSummary;
+}
+
+// Scene search with SigLIP 2 (ADR 0024).
+export interface SearchSummary {
+  model: string;
+  indexed: number;
+  failed: number;
+  indexable: number;
+  likely: number;
+  where: string | null; // where sentences are read; null: search is off
+}
+
+export interface SearchChip {
+  id: string;
+  kind: "date" | "kind";
+  text: string; // the words of the sentence it came from
+  label: string; // what memento understood
+  from?: string;
+  to?: string;
+}
+
+export interface Found extends Item {
+  score?: number; // margin over the median similarity (search) or similarity (similar photos)
+  chance?: number; // the model's own chance that the sentence describes the picture
+  likely?: boolean;
+}
+
+export interface SearchResult {
+  query: { sentence: string; description: string; chips: SearchChip[] };
+  model: string;
+  indexed: number;
+  missing: number; // assets that pass the filters but are not indexed yet
+  total: number;
+  likely: number;
+  items: Found[];
+}
+
+export interface SimilarResult {
+  model: string;
+  total: number;
+  items: Found[];
 }
 
 export type Queue =
@@ -474,6 +516,21 @@ async function get<T>(path: string, params?: URLSearchParams, init?: RequestInit
 }
 
 export const api = {
+  search: (q: string, ignore: string[], order: "relevance" | "date", f: Filters, offset: number, limit: number) => {
+    const p = filterParams(f);
+    p.set("q", q);
+    if (ignore.length) p.set("ignore", ignore.join(","));
+    if (order !== "relevance") p.set("order", order);
+    p.set("offset", String(offset));
+    p.set("limit", String(limit));
+    return get<SearchResult>("/api/search", p);
+  },
+  similar: (h: string, f: Filters, offset: number, limit: number) => {
+    const p = filterParams(f);
+    p.set("offset", String(offset));
+    p.set("limit", String(limit));
+    return get<SimilarResult>(`/api/assets/${h}/similar`, p);
+  },
   summary: (nonpersonal: boolean) =>
     get<Summary>("/api/summary", new URLSearchParams(nonpersonal ? { nonpersonal: "true" } : {})),
   days: (f: Filters) => get<Days>("/api/days", filterParams(f)),

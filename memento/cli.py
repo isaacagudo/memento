@@ -10,6 +10,7 @@
   memento worker --provider coreml --follow main   # ... and update itself from the repository (ADR 0023)
   memento analyze --worker http://192.168.64.1:8766   # CLIP scores: what each photo shows (ADR 0012)
   memento quality --worker http://192.168.64.1:8766   # MUSIQ: photos that need an improvement (ADR 0022)
+memento search --index --worker http://192.168.64.1:8766   # SigLIP 2: find scenes from a sentence (ADR 0024)
   memento autorotate                         # turn sideways photos by their faces, undoable (ADR 0021)
   memento people --scan --from 2004 --to 2006   # find every photo's faces, then group similar ones (ADR 0017)
 """
@@ -114,10 +115,16 @@ def cmd_serve(args):
     import uvicorn
     from .api.app import create_app
     from .engines.restorations import Restorations
+    from .engines.search import Searcher
     runner, reason = _restore_runner(args)
     print("Restoration: %s" % (runner.where if runner else reason))
+    searcher = Searcher(models=args.models or DEFAULT_MODELS, runner=runner, provider=args.provider,
+                        threads=args.threads)
+    print("Scene search: %s" % ("sentences read on " + searcher.where() if searcher.where() else
+                                "off: memento models get siglip2-b16, or --worker URL"))
     token = secrets.token_urlsafe(18)
-    app = create_app(db_path, token=token, restorations=Restorations(db_path, runner, reason or ""))
+    app = create_app(db_path, token=token, restorations=Restorations(db_path, runner, reason or ""),
+                     searcher=searcher)
     url = "http://127.0.0.1:%d/?token=%s" % (args.port, token)
     print("memento %s at %s\n(press Ctrl+C to stop)" % (__version__, url), flush=True)
     if not args.no_browser:
@@ -768,6 +775,79 @@ def cmd_quality(args):
           % (s["cutoff"], c["queue"], c["marked_yes"], c["marked_no"]))
 
 
+def cmd_search(args):
+    """Index the collection for scene search, or try a search: numbers only (ADR 0024)."""
+    _logging(args)
+    db_path = os.path.abspath(args.db)
+    try:
+        con = mdb.connect(db_path)
+    except mdb.InventoryError as err:
+        sys.exit(str(err))
+    from .engines import catalog, search
+    if args.likely is not None or args.floor is not None:
+        try:
+            search.set_cutoffs(con, args.likely, args.floor)
+        except ValueError as err:
+            sys.exit(str(err))
+    runner = None
+    if args.index or args.sentence:
+        catalog.refresh(con, log=print)
+        if args.worker:
+            runner = _worker_client(args.worker, args.worker_token_file)
+            reason = runner.ready()
+            if reason:
+                sys.exit(reason)
+    if args.index:
+        if runner is None:
+            import importlib.util
+            missing = [m for m in ("onnxruntime", "tokenizers") if importlib.util.find_spec(m) is None]
+            if missing:
+                sys.exit("Indexing here needs %s (%s), or a worker: --worker URL." % (", ".join(missing),
+                                                                                    VISION_EXTRA))
+            from .restore import engine
+            from .restore.models import SEARCH_VISUAL, ModelDir, ModelError
+            models = ModelDir(args.models)
+            try:
+                models.path(SEARCH_VISUAL)
+            except ModelError as err:
+                sys.exit("%s\nGet the SigLIP 2 files with: memento models get siglip2-b16 --dir %s"
+                         % (err, args.models))
+            index_runner = engine.LocalRunner(engine.Restorer(models, engine.Backend(args.provider, args.threads)))
+        else:
+            index_runner = runner
+        print("Indexing for scene search on %s" % index_runner.where)
+        try:
+            stats = search.index(con, index_runner, batch=args.batch, limit=args.limit, everything=args.all,
+                                 retry=args.retry)
+        except Exception as err:  # noqa: BLE001  model or worker: a clear message, no traceback
+            if args.log_level == "debug":
+                raise
+            sys.exit("Indexing stopped: %s: %s" % (type(err).__name__, err))
+        print("Indexed now: %d (%d thumbnails unreadable) in %.0f s." % (stats["done"], stats["failed"],
+                                                                         stats["seconds"]))
+    s = search.summary(con)
+    likely, floor = search.cutoffs(con)
+    print("Scene search: %d of %d photos and videos indexed (%d unreadable); matches from a margin of %g over "
+          "the median similarity, less likely ones down to %g." % (s["indexed"], s["indexable"], s["failed"],
+                                                                   likely, floor))
+    if args.sentence:
+        searcher = search.Searcher(models=args.models, runner=runner, provider=args.provider, threads=args.threads)
+        try:
+            out = search.search(con, searcher, args.sentence, catalog.Filters(hide_versions=True))
+        except search.SearchUnavailable as err:
+            sys.exit(str(err))
+        q = out["query"]
+        for c in q["chips"]:
+            print("Filter: %s (from %r)" % (c["label"], c["text"]))
+        print("Described as: %r" % q["description"] if q["description"] else "Described as: nothing (filters only)")
+        print("Results: %d, of which %d likely matches; %d assets pass the filters but are not indexed yet."
+              % (out["total"], out["likely"], out["missing"]))
+        scores = [(it["score"], it["chance"]) for it in out["items"] if "score" in it]
+        if scores:
+            print("Best margins (chance): %s" % ", ".join("%.3f (%.3f)" % x for x in scores[:10]))
+    con.close()
+
+
 def _add_restore_args(p, local=True):
     if local:
         p.add_argument("--models", metavar="FOLDER", help="folder with the restoration models (ONNX)")
@@ -845,6 +925,27 @@ def main(argv=None):
     p.add_argument("--rescore", action="store_true", help="compute every score again")
     _add_restore_args(p, local=False)
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser("search", help="index every photo for scene search, or try a search (numbers only)")
+    p.add_argument("sentence", nargs="?", help="a search to try, e.g. 'niños en la playa en verano de 2015'")
+    p.add_argument("--index", action="store_true", help="embed the photos and videos not indexed yet")
+    p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
+    p.add_argument("--worker", metavar="URL", help="run SigLIP 2 on a model worker, e.g. http://192.168.64.1:8766")
+    p.add_argument("--worker-token-file", default=DEFAULT_TOKEN_FILE,
+                   help="the worker's token (default: %s)" % DEFAULT_TOKEN_FILE)
+    p.add_argument("--models", metavar="FOLDER", default=DEFAULT_MODELS,
+                   help="folder with the SigLIP 2 files (default: %s)" % DEFAULT_MODELS)
+    p.add_argument("--batch", type=int, default=64, help="thumbnails per request (default: 64)")
+    p.add_argument("--limit", type=int, default=0, help="index at most this many new assets (a trial run)")
+    p.add_argument("--all", action="store_true", help="also non-personal pictures (icons, wallpapers…)")
+    p.add_argument("--retry", action="store_true", help="try again the thumbnails that could not be read")
+    p.add_argument("--likely", type=float, metavar="MARGIN",
+                   help="results this far above the median similarity are matches; kept in memento.db "
+                        "(default: 0.06)")
+    p.add_argument("--floor", type=float, metavar="MARGIN",
+                   help="results less far above it are not shown; kept in memento.db (default: 0.035)")
+    _add_restore_args(p, local=False)
+    p.set_defaults(func=cmd_search)
 
     p = sub.add_parser("quality", help="rate every photo with MUSIQ: the ones that need an improvement (numbers only)")
     p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")

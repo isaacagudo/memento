@@ -28,6 +28,8 @@ interface Props {
   onClose: () => void;
   onGo: (hash: string) => void;
   onCompare: (hash: string) => void;
+  onSimilar?: (hash: string) => void; // scene search: photos that look like this one (ADR 0024)
+  sequence?: string[] | null; // search results: the arrows follow them instead of the timeline
   onPatch: (hash: string, patch: Partial<Item>) => void; // the timeline shows a rotation or restoration at once
   onChanged?: () => void; // a quality mark changed the queues' counts
   picking: Picking | null; // choosing references for a face (kept while moving between photos)
@@ -42,7 +44,19 @@ function storedBoxes() {
   }
 }
 
-export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, onChanged, picking, onPicking }: Props) {
+export function Viewer({
+  hash,
+  filters,
+  onClose,
+  onGo,
+  onCompare,
+  onSimilar,
+  sequence,
+  onPatch,
+  onChanged,
+  picking,
+  onPicking,
+}: Props) {
   const [a, setA] = useState<AssetDetail | null>(null);
   const [error, setError] = useState("");
   const [showBoxes, setShowBoxes] = useState(storedBoxes);
@@ -51,6 +65,9 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, onCha
   const [cmp, setCmp] = useState<{ job: RestoreJob; label: string; others: Side[] } | null>(null);
   useEffect(() => setCmp(null), [hash]);
   const count = useCallback((n: number) => onPatch(hash, { restored: n }), [hash, onPatch]);
+  const at = sequence ? sequence.indexOf(hash) : -1;
+  const prev = sequence ? (at > 0 ? sequence[at - 1] : null) : (a?.prev ?? null);
+  const next = sequence ? (at >= 0 && at + 1 < sequence.length ? sequence[at + 1] : null) : (a?.next ?? null);
   useEffect(() => {
     let live = true;
     setError("");
@@ -66,12 +83,12 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, onCha
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
-      else if (e.key === "ArrowLeft" && a?.prev) onGo(a.prev);
-      else if (e.key === "ArrowRight" && a?.next) onGo(a.next);
+      else if (e.key === "ArrowLeft" && prev) onGo(prev);
+      else if (e.key === "ArrowRight" && next) onGo(next);
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [a, onClose, onGo]);
+  }, [prev, next, onClose, onGo]);
 
   const m = a && a.media.hash === hash ? a.media : null;
   const isPhoto = m?.kind === "image" || m?.kind === "raw";
@@ -131,10 +148,10 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, onCha
             {facesShown.length > 0 && <FaceOverlay faces={facesShown} picking={picking} onToggle={toggleFace} />}
           </div>
         )}
-        <button className="nav prev" disabled={!a?.prev} onClick={() => a?.prev && onGo(a.prev)} aria-label="Previous">
+        <button className="nav prev" disabled={!prev} onClick={() => prev && onGo(prev)} aria-label="Previous">
           ‹
         </button>
-        <button className="nav next" disabled={!a?.next} onClick={() => a?.next && onGo(a.next)} aria-label="Next">
+        <button className="nav next" disabled={!next} onClick={() => next && onGo(next)} aria-label="Next">
           ›
         </button>
         <button className="close" onClick={onClose} aria-label="Close">
@@ -169,6 +186,7 @@ export function Viewer({ hash, filters, onClose, onGo, onCompare, onPatch, onCha
               )
             }
             onCompare={onCompare}
+            onSimilar={onSimilar}
             onRotate={(turns) =>
               api.rotate(hash, turns).then(
                 (r) => {
@@ -237,6 +255,7 @@ interface DetailsProps {
   a: AssetDetail;
   facesPanel: ReactNode;
   onCompare: (hash: string) => void;
+  onSimilar?: (hash: string) => void;
   onRotate: (turns: number) => void;
   onAuto: (action: "undo" | "accept") => void;
   onMark: (value: boolean | null) => void;
@@ -283,7 +302,19 @@ function QualityNote({ q, onMark }: { q: QualityInfo; onMark: (value: boolean | 
   );
 }
 
-function Details({ a, facesPanel, onCompare, onRotate, onAuto, onMark, onCount, refFaces, selected, onSelect }: DetailsProps) {
+function Details({
+  a,
+  facesPanel,
+  onCompare,
+  onSimilar,
+  onRotate,
+  onAuto,
+  onMark,
+  onCount,
+  refFaces,
+  selected,
+  onSelect,
+}: DetailsProps) {
   const m = a.media;
   const flags: string[] = [];
   if (m.nonpersonal) flags.push(`Not personal (${String(m.nonpersonal_why ?? "").replace(/,/g, ", ")})`);
@@ -351,6 +382,13 @@ function Details({ a, facesPanel, onCompare, onRotate, onAuto, onMark, onCount, 
           You took this photo out of its group of near duplicates.{" "}
           <button className="link" onClick={() => onCompare(m.hash as string)}>
             See it in Duplicates
+          </button>
+        </p>
+      )}
+      {onSimilar && (
+        <p className="similar-link">
+          <button className="link" onClick={() => onSimilar(m.hash as string)} title="Scene search (ADR 0024)">
+            Find similar photos
           </button>
         </p>
       )}

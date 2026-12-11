@@ -461,6 +461,7 @@ class Restorer:
         self._lock = threading.Lock()
         self._analyzer = None
         self._clip = None
+        self._siglip = None
         self._musiq = None
         self._orienter = None
         self._deblurred = {}    # (picture digest, model, passes) -> deblurred picture, the latest DEBLUR_CACHE
@@ -488,6 +489,24 @@ class Restorer:
                 from ..vision.clip import Clip
                 self._clip = Clip(self.models, self.backend)
             return self._clip
+
+    def siglip(self):
+        """The SigLIP 2 encoders for scene search (ADR 0024), created on first use."""
+        with self._lock:
+            if self._siglip is None:
+                from ..vision.siglip import Siglip
+                self._siglip = Siglip(self.models, self.backend)
+            return self._siglip
+
+    def encoder(self, model=None):
+        """The encoders whose vectors are labelled 'model' in vis_embeddings: CLIP (photo analysis, the default)
+        or SigLIP 2 (scene search). ValueError for another name."""
+        from ..vision import labels, siglip
+        if model in (None, "", labels.MODEL):
+            return self.clip()
+        if model == siglip.MODEL:
+            return self.siglip()
+        raise ValueError("unknown embedding model %r" % model)
 
     def musiq(self):
         """MUSIQ for weak photos (ADR 0022), created on first use."""
@@ -705,19 +724,22 @@ class LocalRunner:
         log.debug("orient: %d pictures, %.2f s", len(blobs), time.perf_counter() - t)
         return votes, errors
 
-    def embed(self, blobs):
-        """CLIP embeddings of pictures (photo analysis, ADR 0012): (unit vectors, [None or error] per picture).
-        Not queued behind a restoration: a batch of thumbnails takes well under a second on a GPU."""
+    def embed(self, blobs, model=None):
+        """Embeddings of pictures, by CLIP (photo analysis, ADR 0012; the default) or SigLIP 2 (scene search,
+        ADR 0024): (unit vectors, [None or error] per picture). Not queued behind a restoration: a batch of
+        thumbnails takes well under a second on a GPU."""
+        encoder = self.restorer.encoder(model)
         with self._clip_busy:
             t = time.perf_counter()
-            vecs, errors = self.restorer.clip().images(blobs)
-            log.debug("embed: %d pictures, %.2f s", len(blobs), time.perf_counter() - t)
+            vecs, errors = encoder.images(blobs)
+            log.debug("embed (%s): %d pictures, %.2f s", encoder.model, len(blobs), time.perf_counter() - t)
             return vecs, errors
 
-    def embed_text(self, prompts):
-        """CLIP embeddings of the labels' prompts (unit vectors)."""
+    def embed_text(self, prompts, model=None):
+        """Text embeddings (unit vectors): the labels' prompts for CLIP, or searches for SigLIP 2."""
+        encoder = self.restorer.encoder(model)
         with self._clip_busy:
-            return self.restorer.clip().texts(prompts)
+            return encoder.texts(prompts)
 
     def quality(self, blobs):
         """MUSIQ scores of previews (ADR 0022): ([score or None], [None or error]) per picture. On the CPU, about
@@ -882,19 +904,29 @@ class WorkerClient:
         out = json.loads(body)
         return out["votes"], out.get("errors") or [None] * len(blobs)
 
-    def embed(self, blobs):
+    def _check_model(self, out, model):
+        """A worker older than scene search ignores ?model= and answers with CLIP: refuse its vectors."""
+        if model and out.get("model") != model:
+            raise WorkerError("the worker does not know the %s model: update memento on the worker" % model)
+
+    def embed(self, blobs, model=None):
         from ..vision.wire import pack_pictures, unpack_vectors
 
-        body, _ = self._request("/embed", data=pack_pictures(blobs), timeout=300, content_type="application/zip")
+        body, _ = self._request("/embed", data=pack_pictures(blobs), params={"model": model} if model else None,
+                                timeout=300, content_type="application/zip")
         out = json.loads(body)
+        self._check_model(out, model)
         return unpack_vectors(out), out.get("errors") or [None] * len(blobs)
 
-    def embed_text(self, prompts):
+    def embed_text(self, prompts, model=None):
         from ..vision.wire import unpack_vectors
 
-        body, _ = self._request("/embed-text", data=json.dumps({"prompts": list(prompts)}).encode(), timeout=300,
+        body, _ = self._request("/embed-text", data=json.dumps({"prompts": list(prompts)}).encode(),
+                                params={"model": model} if model else None, timeout=300,
                                 content_type="application/json")
-        return unpack_vectors(json.loads(body))
+        out = json.loads(body)
+        self._check_model(out, model)
+        return unpack_vectors(out)
 
     def quality(self, blobs):
         from ..vision.wire import pack_pictures

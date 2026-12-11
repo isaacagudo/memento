@@ -10,11 +10,11 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 11                # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
+SCHEMA_VERSION = 12                # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
                                    # 5: references used by a restoration run; 6: motion deblur of a run;
                                    # 7: photo analysis with CLIP; 8: automatic rotation from faces;
                                    # 9: the tree of similar faces, People; 10: quality scores, ADR 0022;
-                                   # 11: the provider a restoration run asked for, ADR 0023)
+                                   # 11: the provider a restoration run asked for, ADR 0023; 12: scene search, ADR 0024)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -299,6 +299,16 @@ CREATE TABLE IF NOT EXISTS vis_quality (
     at            REAL
 );
 CREATE INDEX IF NOT EXISTS idx_vis_quality_score ON vis_quality(score);
+
+-- Scene search (engines/search.py, ADR 0024). The photos' vectors are vis_embeddings rows of the search model
+-- (SigLIP 2); this keeps the vector of each text searched once, so the same search needs no model again. Derived.
+CREATE TABLE IF NOT EXISTS search_texts (
+    model  TEXT NOT NULL,
+    text   TEXT NOT NULL,
+    vec    BLOB NOT NULL,          -- float32 unit vector
+    at     REAL,
+    PRIMARY KEY (model, text)
+);
 """
 
 

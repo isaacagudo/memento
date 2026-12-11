@@ -22,7 +22,8 @@ MUSIQ on a 1024 px preview of the original, with a few plain measures for the re
   arrows is walking the candidates for restoration; nothing runs until the user asks.
 
 Planned, not built yet: a small classifier trained on the user's marks (score and measures) to replace the single
-cut-off; subject filters (people, animal, document…) and "similar pictures" on the CLIP embeddings (ADR 0012).
+cut-off. Subjects and similar pictures are now scene search, with SigLIP 2 instead of CLIP: a sentence such as "a
+dog" or "documentos" finds them ([search.md](search.md), ADR 0024).
 
 ## Photos that need an improvement (ADR 0022)
 

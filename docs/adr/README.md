@@ -28,6 +28,7 @@ changes; a new record supersedes it and the old one's status points to the new o
 | [0021](0021-automatic-rotation-from-faces.md) | Sideways photos turned automatically from their faces, each turn undoable | Accepted |
 | [0022](0022-photos-that-need-improvement-from-musiq.md) | Photos that need an improvement: a MUSIQ score of a 1024 px preview, a cut-off the user sets, plain measures for the reason | Accepted |
 | [0023](0023-worker-updates-itself.md) | The model worker updates itself from a branch, fetches missing models, and changes while it runs | Accepted |
+| [0024](0024-scene-search-with-siglip2.md) | Scene search from a sentence with SigLIP 2 B/16, dates and kinds read by rules as chips, results by margin over the median | Accepted |
 
 
 Decisions about the media index and non-personal images live in
