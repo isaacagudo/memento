@@ -13,13 +13,14 @@ import time
 
 from .. import db as mdb
 from ..restore.engine import Cancelled, Options, OptionsError, WorkerError, check_size, describe_options, encode_png
+from ..restore.enhance import dump_steps, parse_steps
 from . import faces as face_index, preview, rotations
 
 log = logging.getLogger("memento.restore")
 RETRY_SECONDS = 10      # while the worker does not answer, queued runs wait and memento asks again this often
 
 COLUMNS = ("id", "hash", "model", "scale", "faces", "status", "error", "created", "finished", "seconds", "n_faces",
-           "width", "height", "file", "runner", "rotation", "refs", "deblur", "deblur_passes", "provider")
+           "width", "height", "file", "runner", "rotation", "refs", "deblur", "deblur_passes", "provider", "steps")
 
 
 def _row(r):
@@ -28,11 +29,15 @@ def _row(r):
     d["rotation"] = d["rotation"] or 0
     d["refs"] = {int(k): v for k, v in json.loads(d["refs"]).items()} if d["refs"] else None
     d["references"] = bool(d["refs"])
+    d["steps"] = json.loads(d["steps"]) if d["steps"] else [s.as_dict() for s in _options(d).steps()]
     return d
 
 
 def _options(job):
-    return Options(job["model"], job["scale"], job["faces"], bool(job["refs"]), job["deblur"],
+    """The run's Options: from its steps (ADR 0025), or from the columns for runs made before them."""
+    if job["steps"]:
+        return Options.from_steps(parse_steps(job["steps"]), job["provider"] or None)
+    return Options(job["model"], job["scale"], bool(job["faces"]), bool(job["refs"]), job["deblur"],
                    job["deblur_passes"] or 1, job["provider"] or None)
 
 
@@ -80,9 +85,10 @@ class Restorations:
             if not plan:
                 raise OptionsError("no face of this photo has references yet: choose them under its faces")
         cur = con.execute("INSERT INTO res_jobs(hash, model, scale, faces, status, created, rotation, refs, deblur, "
-                          "deblur_passes, provider) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?)",
+                          "deblur_passes, provider, steps) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
                           (h, opts.model, opts.scale, int(opts.faces), time.time(), turns,
-                           json.dumps(plan) if plan else None, opts.deblur, opts.deblur_passes, opts.provider))
+                           json.dumps(plan) if plan else None, opts.deblur, opts.deblur_passes, opts.provider,
+                           dump_steps(opts.steps())))
         con.commit()
         self._start()
         self._wake.set()

@@ -124,7 +124,8 @@ finished one), `/api/restorations/<id>/stop` (`POST`), and the `restored` queue.
 `/suggestions` (`GET`), `/scan-nearby` (`POST`) and `/crop` (`GET`) ([ADR 0015](adr/0015-faces-and-references-for-restoration.md));
 restoring with them adds `references` to a run and `/api/restorations/<id>/faces/<face>` (`GET`)
 ([ADR 0016](adr/0016-faces-restored-with-their-references.md)); motion deblur adds `deblur` to a run
-([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)). Photo analysis adds `vision` to `/api/summary` and
+([ADR 0018](adr/0018-motion-deblur-before-enlarging.md)); a run is also its `steps`, an ordered list of enhancement
+modules, listed as `enhancements` by `/api/restore` ([ADR 0025](adr/0025-enhancement-modules.md)). Photo analysis adds `vision` to `/api/summary` and
 `/api/assets/<hash>` and `PUT /api/assets/<hash>/vision/<flag>` (`{"value": true | false | null}`)
 ([ADR 0019](adr/0019-weak-photo-flags-from-clip-scores.md)); rating adds `quality` to both,
 `PUT /api/assets/<hash>/quality` (`{"value": true | false | null}`) and the `needs_improvement` queue
@@ -212,6 +213,9 @@ before any fix is possible.
    [ADR 0013](adr/0013-on-demand-restoration-on-the-model-worker.md)). The important faces can be restored with
    references of the same person chosen from nearby photos ([features/faces.md](features/faces.md), ADRs
    [0015](adr/0015-faces-and-references-for-restoration.md) and [0016](adr/0016-faces-restored-with-their-references.md)).
+   Every improvement is an enhancement module and a run an ordered list of their steps (fixes at the original size,
+   enlarging, faces), so new ones (burnt skies, colour for black-and-white photos) plug into the same chain
+   ([ADR 0025](adr/0025-enhancement-modules.md)).
 9. **People** (optional extra, on the faces of M7): every photo's faces grouped by person in a tree that shows why
    each face is there, then confirming and naming, removing wrong faces with those they drew in, search by person
    and age, and references from the person ([features/people.md](features/people.md),

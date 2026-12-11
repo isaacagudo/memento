@@ -133,7 +133,7 @@ memento analyze --limit 200                              # a trial run on 200 ne
 
 **API:** `GET /api/summary` has `quality` (`rated`, `failed`, `cutoff`), the `needs_improvement` queue in `inbox`, and
 `vision` (`analyzed`, `failed`, `model`, `threshold`); `GET /api/assets/<hash>` has `quality` (score, cut-off,
-`flagged`, mark, reasons, megapixels, JPEG quality, `suggest_deblur`; null when not rated) and `vision` (CLIP scores,
+`flagged`, mark, reasons, megapixels, JPEG quality, `suggest` (the enhancement modules to tick, ADR 0025) and `suggest_deblur`; null when not rated) and `vision` (CLIP scores,
 flags, marks, best subject); `PUT /api/assets/<hash>/quality` with `{"value": true | false | null}` stores or
 forgets the user's answer, `PUT /api/assets/<hash>/vision/<flag>` a CLIP flag's; `only=needs_improvement` filters
 the timeline lists.

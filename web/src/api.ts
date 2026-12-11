@@ -79,6 +79,7 @@ export interface QualityInfo {
   megapixels: number | null;
   jpeg_quality: number | null;
   burnt: number | null; // share of the preview burnt to white
+  suggest: Record<string, boolean>; // enhancement modules suggested for this photo (ADR 0025)
   suggest_deblur: boolean; // the Restore panel ticks "Correct motion blur first"
 }
 
@@ -264,6 +265,33 @@ export interface RestoreModel {
   size?: number; // bytes, for the first download
 }
 
+// An enhancement module (ADR 0025): one improvement of a photo, a step of a restoration run.
+export interface EnhancementParam {
+  name: string;
+  kind: "model" | "int" | "bool";
+  default: string | number | boolean | null;
+  label: string;
+  model_kind?: string; // "model": the kind of model it takes (RestoreModel.kind)
+  min?: number;
+  max?: number;
+  choices?: number[];
+}
+
+export interface Enhancement {
+  id: string;
+  label: string;
+  version: number;
+  stage: "fix" | "enlarge" | "faces"; // runs in this order: fixes at the original size, enlarging, faces
+  params: EnhancementParam[];
+  note: string;
+}
+
+export interface RestoreStep {
+  id: string;
+  v: number | null; // the module's version when the run was made
+  params: Record<string, string | number | boolean | null>;
+}
+
 export interface RestoreStatus {
   seconds_per_megapixel?: Record<string, number>; // from earlier runs without faces
   available: boolean;
@@ -277,6 +305,7 @@ export interface RestoreStatus {
   max_megapixels: number;
   max_deblur_megapixels?: number; // motion deblur works on the original size (ADR 0018)
   max_deblur_passes?: number;
+  enhancements?: Enhancement[]; // the modules a run is made of, in chain order
 }
 
 export interface RestoreJob {
@@ -300,6 +329,7 @@ export interface RestoreJob {
   deblur: string | null; // motion-deblur model run first (ADR 0018)
   deblur_passes: number | null; // times it ran, each on the previous result
   provider: string | null; // cpu or coreml asked for this run; null: the worker's default (ADR 0023)
+  steps: RestoreStep[]; // the run as enhancement modules, in chain order (ADR 0025)
   progress?: RestoreProgress | null; // while running
   note?: string; // queued: why it has not started
 }

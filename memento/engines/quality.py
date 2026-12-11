@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from .. import db as mdb
+from ..restore import enhance
 from . import preview as pv
 
 PREVIEW_PX = 1024
@@ -226,12 +227,15 @@ def asset_info(con, h):
     burnt = row[4] if row else None
     flagged = mark if mark is not None else (score is not None and (score < cut or (burnt or 0) >= BURNT_QUEUE))
     why = reasons(row[1:5]) if row and score is not None else []
+    # modules the Restore panel ticks for this photo, from what was measured (ADR 0022, ADR 0025)
+    measures = {"flagged": bool(flagged), "why": why if flagged else [], "burnt": burnt, "score": score}
+    suggest = {m.id: True for m in enhance.MODULES.values() if m.suggest(measures)}
     return {"rated": score is not None, "error": row[5] if row else None,
             "score": None if score is None else round(score, 1), "cutoff": cut, "flagged": flagged, "mark": mark,
             "reasons": why if flagged else [],
             "megapixels": row[1] if row else None, "jpeg_quality": row[2] if row else None, "burnt": burnt,
             # the Restore panel ticks "Correct motion blur first" when the likely reason is blur (ADR 0022)
-            "suggest_deblur": bool(flagged and why == ["blurred"])}
+            "suggest": suggest, "suggest_deblur": bool(suggest.get("deblur"))}
 
 
 def mark(con, h, value):
