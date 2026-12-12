@@ -20,8 +20,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: ExifTool (raw tags in the viewer)
-        run: sudo apt-get update -q && sudo apt-get install -y -q libimage-exiftool-perl
+      - name: ExifTool (raw tags in the viewer) and ffmpeg (the pass over videos)
+        run: sudo apt-get update -q && sudo apt-get install -y -q libimage-exiftool-perl ffmpeg
       - run: pip install -e ".[dev,exiftool,restore,vision]" onnx
       - run: python -m pytest -q
 

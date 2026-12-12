@@ -3,7 +3,7 @@
 // asset live in the URL hash (#view=duplicates&group=<hash>&asset=<hash>, #view=search&q=…).
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, Days, faceUrl, Filters, Item, NO_FILTERS, Picking, Queue, RestoreOverview, Summary } from "./api";
+import { api, Days, faceUrl, Filters, Item, Moment, NO_FILTERS, Picking, Queue, RestoreOverview, Summary } from "./api";
 import { count, QUALITY_QUEUE, QUEUE_LABELS } from "./format";
 import { AutoRotate } from "./AutoRotate";
 import { Duplicates } from "./Duplicates";
@@ -20,6 +20,7 @@ interface Route extends SearchRoute {
   view: View;
   group: string | null; // duplicates: the asset whose group is shown first
   asset: string | null; // open in the viewer
+  t: number | null; // a video open in the viewer starts here (seconds), e.g. at a search result's moment
   person: number | null; // people: the group of similar faces open (ADR 0017)
 }
 
@@ -30,7 +31,19 @@ function readRoute(): Route {
   const person = /^[0-9]+$/.test(p.get("pgroup") ?? "") ? Number(p.get("pgroup")) : null;
   const ignore = (p.get("ignore") ?? "").split(",").filter((x) => /^c[0-9]+$/.test(x));
   const order = p.get("order") === "date" ? "date" : "relevance";
-  return { view, group: h("group"), asset: h("asset"), person, q: p.get("q") ?? "", ignore, similar: h("similar"), order };
+  const secs = (k: string) => (/^[0-9]+(\.[0-9]+)?$/.test(p.get(k) ?? "") ? Number(p.get(k)) : null);
+  return {
+    view,
+    group: h("group"),
+    asset: h("asset"),
+    t: secs("t"),
+    person,
+    q: p.get("q") ?? "",
+    ignore,
+    similar: h("similar"),
+    similarAt: secs("at"),
+    order,
+  };
 }
 
 function writeRoute(r: Route) {
@@ -38,9 +51,11 @@ function writeRoute(r: Route) {
   if (r.view !== "timeline") p.set("view", r.view);
   if (r.group) p.set("group", r.group);
   if (r.asset) p.set("asset", r.asset);
+  if (r.asset && r.t !== null) p.set("t", String(r.t));
   if (r.person !== null && r.view === "people") p.set("pgroup", String(r.person));
   if (r.view === "search") {
     if (r.similar) p.set("similar", r.similar);
+    if (r.similar && r.similarAt !== null) p.set("at", String(r.similarAt));
     else if (r.q) p.set("q", r.q);
     if (r.ignore.length && !r.similar) p.set("ignore", r.ignore.join(","));
     if (r.order === "date" && !r.similar) p.set("order", "date");
@@ -63,6 +78,7 @@ export function App() {
   const [queueStamp, setQueueStamp] = useState(0); // bumped to read the runs again
   const [picking, setPicking] = useState<Picking | null>(null); // choosing references for a face (ADR 0015)
   const [sequence, setSequence] = useState<string[]>([]); // search results: the viewer's arrows follow them
+  const [moments, setMoments] = useState<Record<string, Moment[]>>({}); // search results: the videos' moments
   const [typed, setTyped] = useState(route.q); // the search box
   useEffect(() => setTyped(route.view === "search" && !route.similar ? route.q : ""), [route.view, route.q, route.similar]);
   const open = route.asset;
@@ -113,11 +129,12 @@ export function App() {
       return next;
     });
   }, []);
-  const go = useCallback((h: string | null) => navigate({ asset: h }), [navigate]);
+  const go = useCallback((h: string | null, t?: number) => navigate({ asset: h, t: t ?? null }), [navigate]);
   const close = useCallback(() => go(null), [go]);
   const compare = useCallback((h: string) => navigate({ view: "duplicates", group: h, asset: null }), [navigate]);
   const findSimilar = useCallback(
-    (h: string) => navigate({ view: "search", similar: h, q: "", ignore: [], asset: null, group: null }),
+    (h: string, t?: number) =>
+      navigate({ view: "search", similar: h, similarAt: t ?? null, q: "", ignore: [], asset: null, group: null }),
     [navigate],
   );
   const searchRoute = useCallback((r: Partial<SearchRoute>) => navigate(r), [navigate]);
@@ -179,7 +196,7 @@ export function App() {
           onSubmit={(e) => {
             e.preventDefault();
             const q = typed.trim();
-            if (q) navigate({ view: "search", q, ignore: [], similar: null, asset: null, group: null });
+            if (q) navigate({ view: "search", q, ignore: [], similar: null, similarAt: null, asset: null, group: null });
           }}
         >
           <input
@@ -408,6 +425,7 @@ export function App() {
               onRoute={searchRoute}
               onOpen={go}
               onSequence={setSequence}
+              onMoments={setMoments}
             />
           ) : route.view === "restorations" ? (
             <RestoreQueue overview={queue} onOpen={go} onChanged={() => setQueueStamp((n) => n + 1)} />
@@ -429,6 +447,8 @@ export function App() {
           onCompare={compare}
           onSimilar={summary?.search.indexed ? findSimilar : undefined}
           sequence={route.view === "search" ? sequence : null}
+          start={route.t}
+          moments={route.view === "search" ? moments[open] : undefined}
           onPatch={patch}
           onChanged={changed}
           picking={picking}

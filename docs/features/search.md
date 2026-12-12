@@ -68,10 +68,16 @@ text encoder and the tokenizer (1.1 GB in all, Apache-2.0). A worker started wit
 - `GET /api/search?q=…&ignore=c0,c1&order=relevance|date&person=&offset=&limit=` plus the timeline filters: the chips
   and description memento read, `total`, `likely`, `indexed`, `missing`, and one page of items with `score` (the
   margin), `chance` and `likely`. 503 when no text model can be reached, 502 when the worker fails.
-- `GET /api/assets/<hash>/similar?offset=&limit=` plus the timeline filters: the assets that look like this one, with
+- `GET /api/assets/<hash>/similar?t=&offset=&limit=` plus the timeline filters (`t`: a video's moment, ADR 0026): the assets that look like this one, with
   their similarity; 404 when the asset is not indexed yet.
 - `/api/summary` gains `search`: the model, how many assets are indexed and indexable, the likely cut-off and where
   sentences are read.
+
+## Videos
+
+With the strips of `memento videos --scan`, `--index` also embeds every frame, and a video counts with its best
+frame: the result shows that frame and its time, and the viewer starts there and marks the other moments that match.
+See [videos.md](videos.md) and [ADR 0026](../adr/0026-scenes-in-videos-from-a-strip-of-frames.md).
 
 ## Not in this feature yet
 

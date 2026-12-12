@@ -2,7 +2,7 @@
 // memento read in the sentence are chips: taking one away puts its words back into what the model reads.
 
 import { useEffect, useState } from "react";
-import { api, Filters, Found, Item, SearchChip, SearchSummary, thumbUrl } from "./api";
+import { api, Filters, Found, frameUrl, Item, Moment, SearchChip, SearchSummary, thumbUrl } from "./api";
 import { count, dateLabel, duration } from "./format";
 
 const PAGE = 200;
@@ -11,6 +11,7 @@ export interface SearchRoute {
   q: string;
   ignore: string[]; // chips put back into the sentence
   similar: string | null; // "photos like this one" instead of a sentence
+  similarAt: number | null; // a video: the moment (seconds) to look for instead of its thumbnail (ADR 0026)
   order: "relevance" | "date";
 }
 
@@ -21,8 +22,9 @@ interface Props {
   patches: Record<string, Partial<Item>>;
   focus: string | null;
   onRoute: (r: Partial<SearchRoute>) => void;
-  onOpen: (hash: string) => void;
+  onOpen: (hash: string, t?: number) => void; // t: a video's moment, where the viewer starts
   onSequence: (hashes: string[]) => void; // the viewer's arrows follow the results
+  onMoments: (m: Record<string, Moment[]>) => void; // the viewer marks them on a video's strip
 }
 
 interface State {
@@ -34,12 +36,12 @@ interface State {
   missing: number;
 }
 
-export function Search({ route, filters, status, patches, focus, onRoute, onOpen, onSequence }: Props) {
+export function Search({ route, filters, status, patches, focus, onRoute, onOpen, onSequence, onMoments }: Props) {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const { q, ignore, similar, order } = route;
-  const key = JSON.stringify([q, ignore, similar, order, filters]);
+  const { q, ignore, similar, similarAt, order } = route;
+  const key = JSON.stringify([q, ignore, similar, similarAt, order, filters]);
 
   useEffect(() => {
     let live = true;
@@ -58,7 +60,7 @@ export function Search({ route, filters, status, patches, focus, onRoute, onOpen
     };
     if (similar) {
       api
-        .similar(similar, filters, 0, PAGE)
+        .similar(similar, filters, 0, PAGE, similarAt)
         .then((r) => done({ items: r.items, total: r.total, likely: r.total, chips: [], description: "", missing: 0 }), fail);
     } else if (q.trim()) {
       api
@@ -85,12 +87,17 @@ export function Search({ route, filters, status, patches, focus, onRoute, onOpen
   }, [key]);
 
   useEffect(() => onSequence(state ? state.items.map((i) => i.hash) : []), [state, onSequence]);
+  useEffect(() => {
+    const m: Record<string, Moment[]> = {};
+    for (const it of state?.items ?? []) if (it.moments?.length) m[it.hash] = it.moments;
+    onMoments(m);
+  }, [state, onMoments]);
 
   const more = () => {
     if (!state) return;
     const add = (items: Found[]) => setState((s) => (s ? { ...s, items: [...s.items, ...items] } : s));
     const req = similar
-      ? api.similar(similar, filters, state.items.length, PAGE).then((r) => add(r.items))
+      ? api.similar(similar, filters, state.items.length, PAGE, similarAt).then((r) => add(r.items))
       : api.search(q, ignore, order, filters, state.items.length, PAGE).then((r) => add(r.items));
     req.catch((e) => setError(String(e instanceof Error ? e.message : e)));
   };
@@ -105,8 +112,17 @@ export function Search({ route, filters, status, patches, focus, onRoute, onOpen
       <div className="search-head">
         {similar ? (
           <div className="search-what">
-            <img className="similar-to" src={thumbUrl(similar)} alt="" onClick={() => onOpen(similar)} />
-            <span>Photos and videos that look like this one</span>
+            <img
+              className="similar-to"
+              src={thumbUrl(similar)}
+              alt=""
+              onClick={() => onOpen(similar, similarAt ?? undefined)}
+            />
+            <span>
+              {similarAt !== null
+                ? `Photos and videos that look like this video at ${duration(similarAt)}`
+                : "Photos and videos that look like this one"}
+            </span>
           </div>
         ) : (
           <div className="search-what">
@@ -209,7 +225,7 @@ function FoundCell({
   it: Found;
   divider: boolean;
   focus: boolean;
-  onOpen: (h: string) => void;
+  onOpen: (h: string, t?: number) => void;
   similar: boolean;
 }) {
   const how =
@@ -218,20 +234,36 @@ function FoundCell({
       : similar
         ? ` · similarity ${it.score.toFixed(2)}`
         : ` · ${it.likely ? "likely" : "less likely"} (margin ${it.score.toFixed(3)}, chance ${(100 * (it.chance ?? 0)).toFixed(1)} %)`;
+  const moments = it.moments ?? [];
+  const when =
+    it.at !== undefined
+      ? ` · best moment at ${duration(it.at)}` +
+        (moments.length > 1 ? `, ${moments.length} moments match: ${moments.map((m) => duration(m.at)).join(", ")}` : "")
+      : "";
   return (
     <>
       {divider && <div className="divider">Less likely</div>}
       <button
         className={"cell" + (focus ? " focus" : "") + (it.nonpersonal ? " nonpersonal" : "") + (it.likely === false ? " unlikely" : "")}
-        onClick={() => onOpen(it.hash)}
-        title={dateLabel(it.date, it.date_source) + how}
+        onClick={() => onOpen(it.hash, it.at)}
+        title={dateLabel(it.date, it.date_source) + how + when}
       >
-        {it.thumb ? (
+        {it.frame !== undefined ? (
+          <img src={frameUrl(it.hash, it.frame)} loading="lazy" alt="" draggable={false} />
+        ) : it.thumb ? (
           <img src={thumbUrl(it.hash, it.rotation)} loading="lazy" alt="" draggable={false} />
         ) : (
           <span className="nothumb">{it.kind}</span>
         )}
-        {it.kind === "video" && <span className="badge video">▶ {duration(it.duration)}</span>}
+        {it.kind === "video" &&
+          (it.at !== undefined ? (
+            <span className="badge video">
+              ▶ {duration(it.at)} / {duration(it.duration)}
+              {moments.length > 1 ? ` · ${moments.length}` : ""}
+            </span>
+          ) : (
+            <span className="badge video">▶ {duration(it.duration)}</span>
+          ))}
         {it.kind === "raw" && <span className="badge raw">RAW</span>}
         {it.date && <span className="badge fn when">{it.date.slice(0, 4)}</span>}
       </button>

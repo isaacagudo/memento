@@ -10,11 +10,12 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA_VERSION = 12                # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
+SCHEMA_VERSION = 14                # memento.db (2: near duplicates and their decisions; 3: rotations; 4: faces;
                                    # 5: references used by a restoration run; 6: motion deblur of a run;
                                    # 7: photo analysis with CLIP; 8: automatic rotation from faces;
                                    # 9: the tree of similar faces, People; 10: quality scores, ADR 0022;
-                                   # 11: the provider a restoration run asked for, ADR 0023; 12: scene search, ADR 0024)
+                                   # 11: the provider a restoration run asked for, ADR 0023; 12: scene search, ADR 0024;
+                                   # 13: steps of a restoration run, ADR 0025; 14: frames of videos, ADR 0026)
 INVENTORY_SCHEMAS = (2,)           # archivero meta.schema_version values memento can read
 
 SCHEMA = """
@@ -308,6 +309,36 @@ CREATE TABLE IF NOT EXISTS search_texts (
     vec    BLOB NOT NULL,          -- float32 unit vector
     at     REAL,
     PRIMARY KEY (model, text)
+);
+
+-- The pass over each video (engines/videos.py, ADR 0026): a strip of small frames read once from the original, in
+-- <memento.db>.cache/strip/. Derived and kept; a new pass version reads the video again.
+CREATE TABLE IF NOT EXISTS vid_scans (
+    hash     TEXT PRIMARY KEY,
+    version  INTEGER,              -- videos.PASS_VERSION that made the strip
+    plan     TEXT,                 -- keyframes | 1fps: how the frames were chosen
+    why      TEXT,                 -- why that plan: keyframes, all-intra, interlaced, sparse-keyframes
+    frames   INTEGER,
+    duration REAL,                 -- seconds, from ffprobe
+    seconds  REAL,                 -- time the pass took
+    error    TEXT,                 -- NULL: done
+    at       REAL
+);
+CREATE TABLE IF NOT EXISTS vid_frames (
+    hash  TEXT NOT NULL,
+    idx   INTEGER NOT NULL,        -- strip/<hash>/<idx>.webp
+    t     REAL NOT NULL,           -- seconds from the start
+    PRIMARY KEY (hash, idx)
+);
+-- Search vectors of the frames (scene search in videos, ADR 0026), one per frame and model.
+CREATE TABLE IF NOT EXISTS vid_frame_vecs (
+    hash   TEXT NOT NULL,
+    idx    INTEGER NOT NULL,
+    model  TEXT NOT NULL,
+    vec    BLOB,                   -- float16 unit vector; NULL: the frame could not be read (error)
+    error  TEXT,
+    at     REAL,
+    PRIMARY KEY (hash, idx, model)
 );
 """
 
