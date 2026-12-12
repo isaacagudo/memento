@@ -21,7 +21,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .. import __version__
 from .. import db as mdb
-from ..engines import autorotate, catalog, duplicates, people, preview, quality, rotations, search, tags, vision
+from ..engines import (autorotate, catalog, duplicates, people, preview, quality, rotations, search, tags, videos,
+                       vision)
 from ..engines.faces import FaceIndex
 from ..engines.restorations import Restorations
 from ..restore import models as restore_models
@@ -151,15 +152,38 @@ def create_app(db_path, token=None, hosts=("127.0.0.1", "localhost"), restoratio
 
     @app.get("/api/assets/{h}/similar")
     def similar(h: str, offset: int = Query(0, ge=0), limit: int = Query(200, ge=1, le=1000),
-                kind: Optional[str] = None, camera: Optional[str] = None, source: Optional[int] = None,
-                only: Optional[str] = None, nonpersonal: bool = False, hide_versions: bool = False):
-        """Photos and videos whose picture looks like this one's, most alike first (ADR 0024)."""
+                t: Optional[float] = Query(None, ge=0), kind: Optional[str] = None, camera: Optional[str] = None,
+                source: Optional[int] = None, only: Optional[str] = None, nonpersonal: bool = False,
+                hide_versions: bool = False):
+        """Photos and videos whose picture looks like this one's, most alike first (ADR 0024). t: for a video,
+        the moment (seconds) to look for instead of its thumbnail (ADR 0026)."""
         check_hash(h)
         out = search.similar(store.con(), searcher, h, filters(kind, camera, source, only, nonpersonal,
-                                                                hide_versions), offset, limit)
+                                                                hide_versions), offset, limit, t=t)
         if out is None:
             raise HTTPException(404, "this asset is not indexed for search yet: memento search --index")
         return out
+
+    @app.get("/api/assets/{h}/frames")
+    def strip(h: str):
+        """The strip of a video (ADR 0026): its frames' times and how they were chosen; 404 before
+        memento videos --scan read it."""
+        check_hash(h)
+        out = videos.asset_frames(store.con(), h)
+        if out is None:
+            raise HTTPException(404, "this video has no strip yet: memento videos --scan")
+        return out
+
+    @app.get("/api/assets/{h}/frames/{idx}")
+    def strip_frame(h: str, idx: int):
+        """One frame of a video's strip, 320 px WebP."""
+        check_hash(h)
+        if idx < 0:
+            raise HTTPException(404, "no such frame")
+        p = videos.frame_path(store.db_path, h, idx)
+        if not os.path.isfile(p):
+            raise HTTPException(404, "no such frame")
+        return FileResponse(p, media_type="image/webp", headers={"Cache-Control": "private, max-age=3600"})
 
     @app.get("/api/days")
     def days(kind: Optional[str] = None, camera: Optional[str] = None, source: Optional[int] = None,

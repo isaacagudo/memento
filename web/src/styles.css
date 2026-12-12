@@ -422,3 +422,29 @@ img.similar-to { width: 40px; height: 40px; object-fit: cover; border-radius: 3p
 }
 .search-view .note { color: var(--muted); max-width: 640px; }
 .similar-link { margin: 6px 0; }
+
+/* Videos with their strip (ADR 0026) */
+.stage .video-stage { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%;
+  max-height: 100vh; padding: 0 72px; box-sizing: border-box; }
+.stage .video-stage video { max-height: calc(100vh - 150px); }
+.video-strip { width: 100%; max-width: 1100px; color: #ddd; }
+.moment-bar { position: relative; height: 10px; background: rgba(255, 255, 255, 0.12); border-radius: 5px;
+  margin: 2px 0 6px; }
+.moment-bar .moment { position: absolute; top: 0; height: 10px; border: 0; padding: 0; border-radius: 5px;
+  background: #ffd34d; cursor: pointer; }
+.moment-bar .moment:hover { background: #fff; }
+.moment-bar .playhead { position: absolute; top: -3px; width: 2px; height: 16px; background: #fff;
+  pointer-events: none; }
+.video-strip .frames { display: flex; gap: 3px; overflow-x: auto; padding-bottom: 4px; }
+.video-strip .frame { flex: none; border: 2px solid transparent; padding: 0; background: none; cursor: pointer;
+  border-radius: 4px; line-height: 0; opacity: 0.75; }
+.video-strip .frame img { height: 54px; width: 96px; object-fit: cover; max-height: none; border-radius: 2px; }
+.video-strip .frame.hit { border-color: #ffd34d; opacity: 1; }
+.video-strip .frame.on { border-color: #fff; opacity: 1; }
+.video-strip .frame:hover { opacity: 1; }
+.strip-foot { display: flex; justify-content: space-between; gap: 12px; margin-top: 2px; color: #aaa; }
+.strip-foot .link { color: #8db8d6; }
+@media (max-width: 900px) {
+  .stage .video-stage { padding: 0 8px; }
+  .stage .video-stage video { max-height: 45vh; }
+}

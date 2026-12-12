@@ -9,18 +9,18 @@ import {
   Face,
   Filters,
   Item,
-  originalUrl,
+  Moment,
   Picking,
   previewUrl,
   RawTags,
   RestoreJob,
   RestoreModel,
   QualityInfo,
-  thumbUrl,
 } from "./api";
 import { FaceOverlay, FacesPanel, RefPicker, useFaces } from "./Faces";
 import { bytes, DATE_SOURCES, dateLabel, duration, PLACED_BY, QUALITY_QUEUE, QUALITY_REASONS, timestamp } from "./format";
 import { Compare, jobLabel, RestorePanel, Side } from "./Restore";
+import { VideoStage } from "./VideoStrip";
 
 interface Props {
   hash: string;
@@ -28,8 +28,10 @@ interface Props {
   onClose: () => void;
   onGo: (hash: string) => void;
   onCompare: (hash: string) => void;
-  onSimilar?: (hash: string) => void; // scene search: photos that look like this one (ADR 0024)
+  onSimilar?: (hash: string, t?: number) => void; // scene search: photos that look like this one (ADR 0024)
   sequence?: string[] | null; // search results: the arrows follow them instead of the timeline
+  start?: number | null; // a video starts here (seconds): a search result's moment (ADR 0026)
+  moments?: Moment[]; // a video's moments that match the search, marked on its strip
   onPatch: (hash: string, patch: Partial<Item>) => void; // the timeline shows a rotation or restoration at once
   onChanged?: () => void; // a quality mark changed the queues' counts
   picking: Picking | null; // choosing references for a face (kept while moving between photos)
@@ -52,6 +54,8 @@ export function Viewer({
   onCompare,
   onSimilar,
   sequence,
+  start,
+  moments,
   onPatch,
   onChanged,
   picking,
@@ -133,7 +137,7 @@ export function Viewer({
     <div className="viewer" role="dialog" aria-modal="true" aria-label="Viewer">
       <div className="stage">
         {m?.kind === "video" ? (
-          <video key={hash} src={originalUrl(hash)} poster={thumbUrl(hash)} controls autoPlay={false} />
+          <VideoStage key={hash} hash={hash} length={typeof m.duration === "number" ? m.duration : null} start={start} moments={moments} onSimilar={onSimilar} />
         ) : cmp && cmp.job.hash === hash ? (
           <Compare
             hash={hash}

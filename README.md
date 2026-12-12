@@ -36,7 +36,7 @@ photos because he cannot trust his memory. memento does the same with photos who
 | 📦 **A clean library** | `YYYY/MM/` by date, deduplicated, tags written with ExifTool and verified, RAW kept with a JPEG | M3 |
 | 🗺️ **Places** | GPS from photos of the same event, GPX tracks, a map, and optional plugins that read clues in the picture | M4 |
 | 🔎 **Weak photos found** | MUSIQ, an open image-quality model run locally or on a faster machine, rates a preview of every original: one *Needs improvement* queue below a cut-off you choose, the likely reason (small, compressed, dark, burnt, blurred) and your own answer in the viewer; for blurred ones the Restore panel starts with motion deblur ticked | M6 |
-| 🔍 **Scene search** | Describe a photo in Spanish, English or another language (*niños en la playa en verano de 2015*): dates and videos in the sentence become chips that filter exactly, SigLIP 2, an open multilingual model run locally or on a faster machine, ranks the rest, and the viewer finds similar photos | M6 |
+| 🔍 **Scene search** | Describe a photo in Spanish, English or another language (*niños en la playa en verano de 2015*): dates and videos in the sentence become chips that filter exactly, SigLIP 2, an open multilingual model run locally or on a faster machine, ranks the rest, and the viewer finds similar photos. Inside videos too: a result starts at the moment that matches | M6 |
 | 👪 **People** | Every photo's faces grouped by person in a tree: each join shows the pair of faces that made it and how similar they are, and any face shows the chain of faces that brought it into its group. Confirming, naming and removing wrong faces next | 🚧 phase 1 |
 | 🪄 **Old photos restored** | Remove the smear of photos shaken during a long exposure, enlarge small, noisy photos and restore faces with local models, one click per model from the viewer, and compare the results side by side; the models can run on a faster machine. Turn sideways photos without touching the file, by hand or automatically from their faces, each turn undoable. Mark the faces that matter, pick better faces of the same person from nearby photos as references, and restore those faces with them | M7 |
 
@@ -108,6 +108,9 @@ Optional scene search (M6): `memento models get siglip2-b16` (SigLIP 2 B/16: ima
 run it here) once, and again after new scans; the search box at the top then finds photos from a sentence, and
 "Find similar photos" in the viewer. `memento serve` reads sentences with the local text model when the models
 folder has it, else on its worker. See [docs/features/search.md](docs/features/search.md).
+To search inside videos too, `memento videos --scan` (needs ffmpeg) reads each video once into a strip of small
+frames, and the next `memento search --index` adds them: a video result then starts at the moment that matches. See
+[docs/features/videos.md](docs/features/videos.md).
 
 Optional automatic rotation: with the face detector (`memento models get yunet`, 0.2 MB, MIT, and OpenCV from
 `[restore]`, or a worker), "Turn sideways photos by their faces" in the sidebar, or `memento autorotate`, turns the
@@ -176,7 +179,7 @@ Details in [`docs/DESIGN.md`](docs/DESIGN.md#milestones).
 | Document | What it covers |
 |---|---|
 | [docs/DESIGN.md](docs/DESIGN.md) | Overview: goals, principles, data model, architecture, local API, milestones |
-| [docs/features/](docs/features/) | One file per feature: dates, places, duplicates, interface, export, photo analysis, scene search, restoration, faces, people |
+| [docs/features/](docs/features/) | One file per feature: dates, places, duplicates, interface, export, photo analysis, scene search, videos, restoration, faces, people |
 | [docs/adr/](docs/adr/) | Architecture decision records: what was decided and why |
 
 ## 🤝 Contributing

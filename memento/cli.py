@@ -825,11 +825,24 @@ def cmd_search(args):
             sys.exit("Indexing stopped: %s: %s" % (type(err).__name__, err))
         print("Indexed now: %d (%d thumbnails unreadable) in %.0f s." % (stats["done"], stats["failed"],
                                                                          stats["seconds"]))
+        try:
+            fstats = search.index_frames(con, index_runner, batch=args.batch, limit=args.limit, everything=args.all,
+                                         retry=args.retry)
+        except Exception as err:  # noqa: BLE001
+            if args.log_level == "debug":
+                raise
+            sys.exit("Indexing video frames stopped: %s: %s" % (type(err).__name__, err))
+        if fstats["done"] or fstats["failed"]:
+            print("Video frames indexed now: %d (%d unreadable) in %.0f s." % (fstats["done"], fstats["failed"],
+                                                                               fstats["seconds"]))
     s = search.summary(con)
     likely, floor = search.cutoffs(con)
     print("Scene search: %d of %d photos and videos indexed (%d unreadable); matches from a margin of %g over "
           "the median similarity, less likely ones down to %g." % (s["indexed"], s["indexable"], s["failed"],
                                                                    likely, floor))
+    if s["frames_total"]:
+        print("Video frames: %d of %d indexed (strips of %d videos; memento videos --scan reads the others)."
+              % (s["frames"], s["frames_total"], s["videos"]["scanned"]))
     if args.sentence:
         searcher = search.Searcher(models=args.models, runner=runner, provider=args.provider, threads=args.threads)
         try:
@@ -845,6 +858,44 @@ def cmd_search(args):
         scores = [(it["score"], it["chance"]) for it in out["items"] if "score" in it]
         if scores:
             print("Best margins (chance): %s" % ", ".join("%.3f (%.3f)" % x for x in scores[:10]))
+        vids = [it for it in out["items"] if it.get("kind") == "video"]
+        if vids:
+            by_frame = sum(1 for it in vids if "frame" in it)
+            print("Videos among the results: %d (%d matched by a frame of their strip, %d moments in all)."
+                  % (len(vids), by_frame, sum(len(it.get("moments", [])) for it in vids)))
+    con.close()
+
+
+def cmd_videos(args):
+    """Read every video once into a strip of small frames (ADR 0026): numbers only."""
+    db_path = os.path.abspath(args.db)
+    try:
+        con = mdb.connect(db_path)
+    except mdb.InventoryError as err:
+        sys.exit(str(err))
+    from .engines import catalog, videos
+    if args.scan:
+        catalog.refresh(con, log=print)
+        try:
+            stats = videos.scan(con, limit=args.limit, everything=args.all, retry=args.retry, jobs=args.jobs,
+                                hwaccel=args.hwaccel, max_duration=args.max_duration)
+        except videos.VideoError as err:
+            sys.exit(str(err))
+        if stats["done"] or stats["failed"]:
+            speed = stats["video_seconds"] / stats["seconds"] if stats["seconds"] else 0
+            print("Read now: %d videos (%d could not be read), %d frames, %.1f h of video in %.0f s (%.0fx real "
+                  "time)." % (stats["done"], stats["failed"], stats["frames"], stats["video_seconds"] / 3600,
+                              stats["seconds"], speed))
+    s = videos.summary(con)
+    print("Videos: %d of %d have a strip (%d could not be read), %d frames. How the frames were chosen: %s."
+          % (s["scanned"], s["videos"], s["failed"], s["frames"],
+             ", ".join("%s %d" % kv for kv in sorted(s["plans"].items())) or "none yet"))
+    if s["failed"]:
+        reasons = con.execute("SELECT substr(error, 1, instr(error || ':', ':') - 1), COUNT(*) FROM main.vid_scans "
+                              "WHERE error IS NOT NULL GROUP BY 1").fetchall()
+        print("Not read: %s." % ", ".join("%s %d" % tuple(r) for r in reasons))
+    if args.scan and s["scanned"]:
+        print("Next: memento search --index adds their frames to scene search.")
     con.close()
 
 
@@ -946,6 +997,18 @@ def main(argv=None):
                    help="results less far above it are not shown; kept in memento.db (default: 0.035)")
     _add_restore_args(p, local=False)
     p.set_defaults(func=cmd_search)
+
+    p = sub.add_parser("videos", help="read every video once into a strip of small frames (numbers only)")
+    p.add_argument("--scan", action="store_true", help="read the videos without a strip yet (ffmpeg, read-only)")
+    p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")
+    p.add_argument("--limit", type=int, default=0, help="read at most this many videos (a trial run)")
+    p.add_argument("--all", action="store_true", help="also non-personal videos")
+    p.add_argument("--retry", action="store_true", help="try again the videos that could not be read")
+    p.add_argument("--jobs", type=int, default=2, help="videos read at the same time (default: 2)")
+    p.add_argument("--hwaccel", metavar="NAME", help="ffmpeg hardware decoding, e.g. videotoolbox on a Mac")
+    p.add_argument("--max-duration", type=float, default=0, metavar="SECONDS",
+                   help="leave out videos longer than this (default: no limit)")
+    p.set_defaults(func=cmd_videos)
 
     p = sub.add_parser("quality", help="rate every photo with MUSIQ: the ones that need an improvement (numbers only)")
     p.add_argument("--db", default=DEFAULT_DB, help="memento database (default: ./memento.db)")

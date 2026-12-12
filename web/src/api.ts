@@ -52,6 +52,25 @@ export interface SearchSummary {
   indexable: number;
   likely: number;
   where: string | null; // where sentences are read; null: search is off
+  frames: number; // video frames indexed (ADR 0026)
+  frames_total: number;
+  videos: { videos: number; scanned: number; failed: number; frames: number; plans: Record<string, number> };
+}
+
+// Scenes in videos (ADR 0026): the strip of small frames read once from each video, and the runs that match.
+export interface Moment {
+  start: number; // seconds
+  end: number;
+  at: number; // its best frame
+  frame: number;
+  score: number;
+}
+
+export interface Strip {
+  plan: "keyframes" | "1fps" | null;
+  why: string | null;
+  error: string | null;
+  frames: { idx: number; t: number }[];
 }
 
 export interface SearchChip {
@@ -67,6 +86,9 @@ export interface Found extends Item {
   score?: number; // margin over the median similarity (search) or similarity (similar photos)
   chance?: number; // the model's own chance that the sentence describes the picture
   likely?: boolean;
+  at?: number; // a video: seconds of its best frame (ADR 0026)
+  frame?: number; // that frame of its strip
+  moments?: Moment[];
 }
 
 export interface SearchResult {
@@ -525,12 +547,14 @@ export const api = {
     p.set("limit", String(limit));
     return get<SearchResult>("/api/search", p);
   },
-  similar: (h: string, f: Filters, offset: number, limit: number) => {
+  similar: (h: string, f: Filters, offset: number, limit: number, t?: number | null) => {
     const p = filterParams(f);
+    if (t !== undefined && t !== null) p.set("t", String(t));
     p.set("offset", String(offset));
     p.set("limit", String(limit));
     return get<SimilarResult>(`/api/assets/${h}/similar`, p);
   },
+  strip: (h: string) => get<Strip>(`/api/assets/${h}/frames`),
   summary: (nonpersonal: boolean) =>
     get<Summary>("/api/summary", new URLSearchParams(nonpersonal ? { nonpersonal: "true" } : {})),
   days: (f: Filters) => get<Days>("/api/days", filterParams(f)),
@@ -664,6 +688,7 @@ export const api = {
 export const thumbUrl = (h: string, r?: number) => `/api/assets/${h}/thumb${r === undefined ? "" : `?r=${r}`}`;
 export const previewUrl = (h: string, r?: number) => `/api/assets/${h}/preview${r === undefined ? "" : `?r=${r}`}`;
 export const originalUrl = (h: string) => `/api/assets/${h}/original`;
+export const frameUrl = (h: string, idx: number) => `/api/assets/${h}/frames/${idx}`;
 // v: when the run was created. Run ids start again at 1 in every memento.db, so the id alone would let the
 // browser show a picture cached from another database served on the same address.
 export const restoredUrl = (j: { id: number; created: number }, download = false) =>
