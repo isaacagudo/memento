@@ -42,9 +42,10 @@ Both print numbers only: no paths or names.
 
 ## Cost
 
-About 0.4-0.5 frames per second of video. 16 hours of video give about 30,000 frames: ~150 MB of strip, ~45 MB of
-vectors in `memento.db`, and about 50 minutes of indexing on four CPU cores. Reading keyframes is fast (tens of times
-real time); one frame a second of DV or MJPEG decodes every frame, so those take longer.
+Between half a frame per second of video (keyframes every ~2 s, phones) and one (old cameras). 16 hours of video
+give 30,000 to 60,000 frames: 250-500 MB of strip, 45-90 MB of vectors in `memento.db`, and 1-2 hours of indexing on
+four CPU cores, much less on a worker. Reading keyframes is fast (tens of times real time); one frame a second of DV
+or MJPEG decodes every frame, so those take longer.
 
 ## API
 

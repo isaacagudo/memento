@@ -41,8 +41,9 @@ about 25 times real time on four cores.
 
 ## Consequences
 
-- About 0.4-0.5 frames per second of video: 16 h of video give about 30,000 frames, ~45 MB of vectors and
-  ~150 MB of strip, and about 50 minutes of indexing on four CPU cores (less on a worker with CoreML).
+- Between 0.5 frames per second of video (keyframes every ~2 s, phones) and 1 (old cameras: MJPEG, DV): 16 h of
+  video give 30,000 to 60,000 frames, 45-90 MB of vectors, 250-500 MB of strip, and 1-2 hours of indexing on four
+  CPU cores (much less on a worker with CoreML).
 - A long video gets many chances to match a sentence by accident; if that shows on a real collection, the cut-offs
   for frames can be raised separately.
 - The strip is derived data: deleting `<memento.db>.cache/strip/` and the `vid_*` rows only means reading the
